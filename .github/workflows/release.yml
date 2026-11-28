@@ -1,0 +1,86 @@
+name: Build & Publish Windows Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag_name:
+        description: 'Version tag (e.g. v1.0.0)'
+        required: false
+        default: 'v1.0.0'
+
+permissions:
+  contents: write
+
+jobs:
+  test-and-release:
+    name: Build & Release Windows Package
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          cache: 'pip'
+
+      - name: Install dependencies & pytest
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+          pip install pytest pytest-asyncio
+
+      - name: Run automated test suite
+        run: |
+          pytest tests/ -v
+
+      - name: Build Windows Portable Package with Embeddable Python
+        id: build_package
+        shell: powershell
+        run: |
+          $Tag = if ("${{ github.ref_name }}".StartsWith("v")) { "${{ github.ref_name }}" } else { "${{ github.event.inputs.tag_name }}" }
+          if (-not $Tag) { $Tag = "v1.0.0" }
+          $CleanVer = $Tag.TrimStart("v")
+          
+          Write-Host "Building standalone Windows package for version: $CleanVer"
+          
+          # Run portable packaging script
+          & .\tools\build_portable_release.ps1 -Version $CleanVer
+          
+          $ZipName = "reup-ytb-windows-v$CleanVer.zip"
+          echo "PACKAGE_ZIP=dist/$ZipName" >> $env:GITHUB_ENV
+          echo "VERSION_TAG=$Tag" >> $env:GITHUB_ENV
+
+      - name: Create GitHub Release and Upload Assets
+        uses: softprops/action-gh-release@v2
+        if: startsWith(github.ref, 'refs/tags/') || github.event_name == 'workflow_dispatch'
+        with:
+          tag_name: ${{ env.VERSION_TAG }}
+          name: "YouTube to TikTok 24/7 Monitor & Publisher ${{ env.VERSION_TAG }}"
+          body: |
+            ## 🚀 YouTube to TikTok 24/7 Monitor & Publisher ${{ env.VERSION_TAG }}
+            
+            Bản phát hành Windows chính thức. Tải file ZIP, giải nén và mở ứng dụng qua `start_windows.bat`.
+
+            ### ✨ Tính năng chính:
+            - **Theo dõi YouTube 24/7**: 3 cơ chế song song (WebSub webhook, YouTube Data API quét bù, và Atom RSS feed).
+            - **Bảo mật 2 cổng (Dual-Port)**:
+              - Quản trị nội bộ chỉ mở trên `127.0.0.1:8000`.
+              - Cổng WebSub `8001` độc lập dành riêng cho Cloudflare Quick Tunnel nhận thông báo Google Hub.
+            - **Không cần đăng nhập**: Vào thẳng giao diện quản trị cục bộ.
+            - **Cấu hình trên giao diện**: Lưu YouTube API Key và URL Cloudflare Tunnel bền vững trong SQLite, không cần chỉnh `.env`.
+            - **Bộ cập nhật tự động (In-App Updater)**: Kiểm tra và cài đặt bản mới trực tiếp từ giao diện với xác thực mã băm SHA-256.
+            - **Tự động hóa TikTok qua GenLogin**: Upload video mượt mà, phân phối đa profile, hỗ trợ Dry-Run thử nghiệm an toàn.
+
+            ### 📦 Tải về và kiểm tra tính toàn vẹn:
+            - Kiểm tra mã băm SHA-256 trong file `SHA256SUMS.txt` trước khi cài đặt.
+          files: |
+            dist/*.zip
+            dist/SHA256SUMS.txt
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

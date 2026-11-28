@@ -1,0 +1,968 @@
+// YouTube to TikTok 24/7 Web App Client
+class App {
+  constructor() {
+    this.currentTab = "dashboard";
+    this.resolvedChannelData = null;
+    this.activeVideoDetailId = null;
+    this.refreshTimer = null;
+    this.latestUpdateInfo = null;
+    this.init();
+  }
+
+  init() {
+    this.setupEventListeners();
+    this.checkOnboardingState();
+    this.loadDashboard();
+    this.startPolling();
+  }
+
+  setupEventListeners() {
+    // Navigation tabs
+    document.querySelectorAll(".nav-tab-btn").forEach(btn => {
+      btn.addEventListener("click", () => {
+        const tab = btn.dataset.tab;
+        this.switchTab(tab);
+      });
+    });
+
+    // Check URL parameters (e.g. from TikTok OAuth redirect)
+    const urlParams = new URLSearchParams(window.location.search);
+    if (urlParams.get("tiktok_connected") === "true") {
+      this.showToast("Kết nối tài khoản TikTok thành công!", "success");
+      window.history.replaceState({}, document.title, window.location.pathname);
+    } else if (urlParams.get("tiktok_error")) {
+      this.showToast(`Lỗi kết nối TikTok: ${urlParams.get("tiktok_error")}`, "error");
+      window.history.replaceState({}, document.title, window.location.pathname);
+    }
+  }
+
+  checkOnboardingState() {
+    const dismissed = localStorage.getItem("yt2tiktok_onboarding_dismissed");
+    const guideEl = document.getElementById("onboarding-guide");
+    if (guideEl && dismissed === "true") {
+      guideEl.style.display = "none";
+    }
+  }
+
+  dismissOnboarding() {
+    const guideEl = document.getElementById("onboarding-guide");
+    if (guideEl) {
+      guideEl.style.display = "none";
+      localStorage.setItem("yt2tiktok_onboarding_dismissed", "true");
+    }
+  }
+
+  async fetchWithAuth(url, options = {}) {
+    options.headers = options.headers || {};
+    if (!(options.body instanceof FormData) && !options.headers["Content-Type"]) {
+      options.headers["Content-Type"] = "application/json";
+    }
+
+    try {
+      const resp = await fetch(url, options);
+      return resp;
+    } catch (err) {
+      throw err;
+    }
+  }
+
+  switchTab(tabName) {
+    this.currentTab = tabName;
+    document.querySelectorAll(".nav-tab-btn").forEach(btn => {
+      btn.classList.toggle("active", btn.dataset.tab === tabName);
+    });
+    document.querySelectorAll(".tab-pane").forEach(pane => {
+      pane.classList.toggle("active", pane.id === `tab-${tabName}`);
+    });
+
+    if (tabName === "dashboard") this.loadDashboard();
+    else if (tabName === "channels") this.loadChannels();
+    else if (tabName === "videos") this.loadVideos();
+    else if (tabName === "settings") this.loadSettings();
+  }
+
+  startPolling() {
+    if (this.refreshTimer) clearInterval(this.refreshTimer);
+    this.refreshTimer = setInterval(() => {
+      if (this.currentTab === "dashboard") this.loadDashboard(true);
+      else if (this.currentTab === "videos") this.loadVideos(true);
+      else if (this.currentTab === "channels") this.loadChannels(true);
+    }, 5000);
+  }
+
+  stopPolling() {
+    if (this.refreshTimer) {
+      clearInterval(this.refreshTimer);
+      this.refreshTimer = null;
+    }
+  }
+
+  // -------------------------------------------------------------
+  // Dashboard Tab
+  // -------------------------------------------------------------
+  async loadDashboard(silent = false) {
+    try {
+      const res = await this.fetchWithAuth("/api/system/status");
+      if (!res.ok) return;
+      const data = await res.json();
+
+      // Top Status Bar Updates
+      const tunnelEl = document.getElementById("val-tunnel-status");
+      const dotTunnel = document.getElementById("dot-tunnel");
+      if (data.webhook_base_url) {
+        if (tunnelEl) tunnelEl.textContent = data.webhook_base_url.replace("https://", "");
+        if (dotTunnel) dotTunnel.className = "status-dot green";
+      } else {
+        if (tunnelEl) tunnelEl.textContent = "Chưa cấu hình";
+        if (dotTunnel) dotTunnel.className = "status-dot amber";
+      }
+
+      const topChannels = document.getElementById("top-stat-channels");
+      if (topChannels) topChannels.textContent = `${data.active_channels}/${data.total_channels}`;
+
+      const pendingQueue = (data.queue_stats?.queued || 0) + (data.queue_stats?.downloading || 0) + (data.queue_stats?.processing || 0) + (data.queue_stats?.ready || 0) + (data.queue_stats?.uploading || 0);
+      const topQueue = document.getElementById("top-stat-queue");
+      if (topQueue) topQueue.textContent = pendingQueue;
+
+      const topMode = document.getElementById("top-stat-mode");
+      if (topMode) topMode.textContent = data.dry_run ? "Dry-Run" : "Đăng thật";
+
+      const dryRunBadge = document.getElementById("dry-run-indicator");
+      if (dryRunBadge) dryRunBadge.style.display = data.dry_run ? "inline-block" : "none";
+
+      const headerVer = document.getElementById("header-version");
+      if (headerVer) headerVer.textContent = `v${data.app_version}`;
+
+      // Stat cards
+      document.getElementById("stat-active-channels").textContent = `${data.active_channels} / ${data.total_channels}`;
+      document.getElementById("stat-total-videos").textContent = data.total_videos;
+      document.getElementById("stat-queue-pending").textContent = pendingQueue;
+
+      const publishedCount = (data.queue_stats?.published || 0) + (data.queue_stats?.draft || 0);
+      document.getElementById("stat-published").textContent = publishedCount;
+
+      // Storage
+      const storage = data.storage_usage;
+      const storagePercent = Math.min(100, Math.round((storage.used_gb / storage.max_limit_gb) * 100));
+      document.getElementById("storage-percent-badge").textContent = `${storagePercent}%`;
+      document.getElementById("storage-progress-bar").style.width = `${storagePercent}%`;
+      document.getElementById("storage-used-gb").textContent = `${storage.used_gb} GB`;
+      document.getElementById("storage-max-gb").textContent = `${storage.max_limit_gb} GB`;
+      document.getElementById("storage-free-gb").textContent = `${storage.free_disk_gb} GB`;
+      document.getElementById("storage-policy-desc").textContent = `Chính sách: ${storage.retention_policy}`;
+
+      // Quota
+      const quota = data.quota_stats;
+      const quotaPercent = Math.min(100, Math.round((quota.units_used / quota.units_limit) * 100));
+      document.getElementById("quota-progress-bar").style.width = `${quotaPercent}%`;
+      document.getElementById("quota-used").textContent = quota.units_used.toLocaleString();
+      document.getElementById("quota-projected").textContent = quota.projected_end_of_day.toLocaleString();
+
+      const quotaBadge = document.getElementById("quota-status-badge");
+      if (quota.quota_exceeded) {
+        quotaBadge.className = "badge badge-danger";
+        quotaBadge.textContent = "Vượt hạn mức";
+      } else if (quota.warning_threshold) {
+        quotaBadge.className = "badge badge-warning";
+        quotaBadge.textContent = "Sắp hết";
+      } else {
+        quotaBadge.className = "badge badge-success";
+        quotaBadge.textContent = "Bình thường";
+      }
+
+      // Workers status
+      const pollerBadge = document.getElementById("worker-poller-status");
+      pollerBadge.className = data.workers.poller_status === "running" ? "badge badge-success" : "badge badge-danger";
+      pollerBadge.textContent = data.workers.poller_status === "running" ? "Đang chạy" : "Đã dừng";
+
+      const queueBadge = document.getElementById("worker-queue-status");
+      queueBadge.className = data.workers.queue_worker_status === "running" ? "badge badge-success" : "badge badge-danger";
+      queueBadge.textContent = data.workers.queue_worker_status === "running" ? "Đang chạy" : "Đã dừng";
+
+      if (data.workers.last_poller_run) {
+        document.getElementById("worker-poller-last").textContent = `Lần chạy cuối: ${new Date(data.workers.last_poller_run).toLocaleTimeString()}`;
+      }
+      if (data.workers.last_worker_run) {
+        document.getElementById("worker-queue-last").textContent = `Lần chạy cuối: ${new Date(data.workers.last_worker_run).toLocaleTimeString()}`;
+      }
+
+      // Recent Errors Table
+      const errorBody = document.getElementById("recent-errors-body");
+      if (data.recent_errors && data.recent_errors.length > 0) {
+        errorBody.innerHTML = data.recent_errors.map(err => `
+          <tr>
+            <td style="font-size: 0.75rem; color: var(--text-muted);">${new Date(err.timestamp).toLocaleTimeString()}</td>
+            <td><code>${err.video_id || "Hệ thống"}</code></td>
+            <td><span class="badge badge-warning">${err.step}</span></td>
+            <td style="color: var(--danger); font-size: 0.8rem; word-break: break-word;">${err.message}</td>
+          </tr>
+        `).join("");
+      } else {
+        errorBody.innerHTML = `<tr><td colspan="4" style="text-align: center; color: var(--text-muted); padding: 1.5rem;">Không có lỗi nào gần đây</td></tr>`;
+      }
+
+      if (!silent) {
+        this.discoverGenLoginProfiles();
+      }
+
+    } catch (e) {
+      console.error("Dashboard error:", e);
+    }
+  }
+
+  // -------------------------------------------------------------
+  // Channels Tab
+  // -------------------------------------------------------------
+  async loadChannels(silent = false) {
+    try {
+      const res = await this.fetchWithAuth("/api/channels");
+      if (!res.ok) return;
+      const channels = await res.json();
+
+      const tbody = document.getElementById("channels-table-body");
+      if (!channels || channels.length === 0) {
+        tbody.innerHTML = `<tr><td colspan="8" style="text-align: center; padding: 3rem; color: var(--text-muted);">Chưa có kênh nào được theo dõi. Hãy bấm "+ Thêm kênh mới" để bắt đầu.</td></tr>`;
+        return;
+      }
+
+      tbody.innerHTML = channels.map(ch => {
+        let websubBadge = `<span class="badge badge-muted">${ch.webhook_status}</span>`;
+        if (ch.webhook_status === "active") websubBadge = `<span class="badge badge-success">Active 🟢</span>`;
+        else if (ch.webhook_status === "pending") websubBadge = `<span class="badge badge-warning">Pending 🟡</span>`;
+        else if (ch.webhook_status === "failed") websubBadge = `<span class="badge badge-danger">Failed 🔴</span>`;
+
+        let apiBadge = `<span class="badge badge-success">OK</span>`;
+        if (ch.api_status === "quota_exceeded") apiBadge = `<span class="badge badge-danger">Hết Quota</span>`;
+        else if (ch.api_status === "error") apiBadge = `<span class="badge badge-warning">Lỗi API</span>`;
+
+        const lastDetected = ch.last_detected_at ? new Date(ch.last_detected_at).toLocaleString() : "Chưa có";
+
+        return `
+          <tr>
+            <td>
+              <div style="display: flex; gap: 0.75rem; align-items: center;">
+                <img src="${ch.thumbnail_url || ''}" style="width: 38px; height: 38px; border-radius: 50%; object-fit: cover; background: #e2e8f0;">
+                <div>
+                  <div style="font-weight: 700;">${ch.title}</div>
+                  <div style="font-size: 0.75rem; color: var(--text-muted);">${ch.handle || ''}</div>
+                </div>
+              </div>
+            </td>
+            <td><code>${ch.channel_id}</code></td>
+            <td>${Math.round(ch.polling_interval / 60)} phút</td>
+            <td>${websubBadge}</td>
+            <td>${apiBadge}</td>
+            <td style="font-size: 0.775rem;">${lastDetected}</td>
+            <td>
+              <label style="display: flex; align-items: center; gap: 0.35rem; cursor: pointer;">
+                <input type="checkbox" ${ch.is_active ? "checked" : ""} onchange="app.toggleChannelActive(${ch.id}, this.checked)">
+                <span style="font-size: 0.8rem;">${ch.is_active ? "Bật" : "Tắt"}</span>
+              </label>
+            </td>
+            <td>
+              <div style="display: flex; gap: 0.4rem;">
+                <button class="btn btn-secondary btn-sm" onclick="app.manualPollChannel(${ch.id})" title="Quét bù ngay">Quét</button>
+                <button class="btn btn-secondary btn-sm" onclick="app.subscribeWebSub(${ch.id})" title="Đăng ký lại WebSub">WebSub</button>
+                <button class="btn btn-secondary btn-sm" onclick="app.deleteChannel(${ch.id}, '${ch.title}')" style="color: var(--danger);" title="Xóa kênh">Xóa</button>
+              </div>
+            </td>
+          </tr>
+        `;
+      }).join("");
+
+    } catch (e) {
+      console.error("Load channels error:", e);
+    }
+  }
+
+  async resolveChannel() {
+    const input = document.getElementById("add-channel-url").value.trim();
+    if (!input) {
+      this.showToast("Vui lòng nhập link kênh hoặc @handle", "warning");
+      return;
+    }
+
+    const btn = document.getElementById("btn-resolve-channel");
+    btn.textContent = "Đang tra cứu...";
+    btn.disabled = true;
+
+    try {
+      const res = await this.fetchWithAuth("/api/channels/resolve", {
+        method: "POST",
+        body: JSON.stringify({ url: input })
+      });
+
+      if (!res.ok) {
+        const err = await res.json();
+        throw new Error(err.detail || "Không thể xác định kênh YouTube");
+      }
+
+      this.resolvedChannelData = await res.json();
+
+      document.getElementById("preview-avatar").src = this.resolvedChannelData.thumbnail_url || "";
+      document.getElementById("preview-title").textContent = this.resolvedChannelData.title;
+      document.getElementById("preview-handle").textContent = this.resolvedChannelData.handle || "";
+      document.getElementById("preview-channel-id").textContent = this.resolvedChannelData.channel_id;
+      document.getElementById("preview-uploads-id").textContent = this.resolvedChannelData.uploads_playlist_id;
+
+      document.getElementById("channel-preview-box").style.display = "block";
+      document.getElementById("channel-options-box").style.display = "block";
+      this.showToast("Đã tìm thấy kênh YouTube thành công!", "success");
+
+    } catch (e) {
+      this.showToast(e.message, "error");
+    } finally {
+      btn.textContent = "Tra cứu";
+      btn.disabled = false;
+    }
+  }
+
+  onProcessingModeChange() {
+    const mode = document.getElementById("channel-processing-mode").value;
+    const clipBox = document.getElementById("clip-time-settings");
+    clipBox.style.display = (mode === "clip") ? "grid" : "none";
+  }
+
+  async confirmAddChannel() {
+    if (!this.resolvedChannelData) return;
+
+    const rightsConfirmed = document.getElementById("channel-rights-confirmed").checked;
+    if (!rightsConfirmed) {
+      this.showToast("Bạn bắt buộc phải xác nhận có quyền sở hữu hoặc phân phối nội dung video này.", "warning");
+      return;
+    }
+
+    const payload = {
+      channel_id: this.resolvedChannelData.channel_id,
+      handle: this.resolvedChannelData.handle,
+      title: this.resolvedChannelData.title,
+      description: this.resolvedChannelData.description,
+      thumbnail_url: this.resolvedChannelData.thumbnail_url,
+      custom_url: this.resolvedChannelData.custom_url,
+      uploads_playlist_id: this.resolvedChannelData.uploads_playlist_id,
+      rights_confirmed: true,
+      polling_interval: parseInt(document.getElementById("channel-interval").value, 10),
+      posting_mode: document.getElementById("channel-posting-mode").value,
+      video_processing_mode: document.getElementById("channel-processing-mode").value,
+      clip_start_seconds: parseFloat(document.getElementById("channel-clip-start").value || "0"),
+      clip_duration_seconds: parseFloat(document.getElementById("channel-clip-duration").value || "60"),
+      caption_template: document.getElementById("channel-caption-template").value.trim(),
+      fast_path_enabled: document.getElementById("channel-fast-path-enabled").checked
+    };
+
+    const btn = document.getElementById("btn-save-channel");
+    btn.textContent = "Đang lưu...";
+    btn.disabled = true;
+
+    try {
+      const res = await this.fetchWithAuth("/api/channels", {
+        method: "POST",
+        body: JSON.stringify(payload)
+      });
+
+      if (!res.ok) {
+        const err = await res.json();
+        throw new Error(err.detail || "Không thể lưu kênh");
+      }
+
+      const created = await res.json();
+      const rawProfiles = document.getElementById("channel-genlogin-profiles").value;
+      if (rawProfiles && rawProfiles.trim()) {
+        const pids = rawProfiles.split(",").map(p => p.trim()).filter(Boolean);
+        if (pids.length > 0) {
+          await this.saveChannelGenLoginProfiles(created.id, pids);
+        }
+      }
+
+      this.showToast(`Đã thêm kênh '${created.title}' vào danh sách theo dõi 24/7!`, "success");
+      this.closeModal("modal-add-channel");
+      this.resolvedChannelData = null;
+      document.getElementById("channel-preview-box").style.display = "none";
+      document.getElementById("channel-options-box").style.display = "none";
+      document.getElementById("add-channel-url").value = "";
+      document.getElementById("channel-rights-confirmed").checked = false;
+      this.loadChannels();
+
+    } catch (e) {
+      this.showToast(e.message, "error");
+    } finally {
+      btn.textContent = "Lưu và Bắt đầu theo dõi";
+      btn.disabled = false;
+    }
+  }
+
+  async saveChannelGenLoginProfiles(channelId, profileIds) {
+    try {
+      for (const pid of profileIds) {
+        await this.fetchWithAuth("/api/genlogin/profiles", {
+          method: "POST",
+          body: JSON.stringify({ profile_id: pid, title: "Profile " + pid })
+        });
+      }
+      await this.fetchWithAuth(`/api/genlogin/channels/${channelId}/profiles`, {
+        method: "PUT",
+        body: JSON.stringify({ profile_ids: profileIds })
+      });
+    } catch (e) {
+      console.warn("Save profile links error:", e);
+    }
+  }
+
+  async toggleChannelActive(channelId, isActive) {
+    try {
+      const res = await this.fetchWithAuth(`/api/channels/${channelId}`, {
+        method: "PUT",
+        body: JSON.stringify({ is_active: isActive })
+      });
+      if (res.ok) {
+        this.showToast(isActive ? "Đã bật theo dõi kênh" : "Đã tạm dừng theo dõi kênh", "success");
+      }
+    } catch (e) {
+      this.showToast("Lỗi cập nhật trạng thái kênh", "error");
+    }
+  }
+
+  async deleteChannel(channelId, channelTitle) {
+    if (!confirm(`Bạn có chắc muốn xóa kênh '${channelTitle}' khỏi danh sách theo dõi?`)) return;
+
+    try {
+      const res = await this.fetchWithAuth(`/api/channels/${channelId}`, { method: "DELETE" });
+      if (res.ok) {
+        this.showToast("Đã xóa kênh thành công", "success");
+        this.loadChannels();
+      }
+    } catch (e) {
+      this.showToast("Lỗi khi xóa kênh", "error");
+    }
+  }
+
+  async manualPollChannel(channelId) {
+    this.showToast("Đang quét kiểm tra video mới...", "info");
+    try {
+      const res = await this.fetchWithAuth(`/api/channels/${channelId}/manual-poll`, { method: "POST" });
+      if (res.ok) {
+        const data = await res.json();
+        this.showToast(data.message, "success");
+        this.loadChannels();
+      }
+    } catch (e) {
+      this.showToast("Lỗi khi quét kênh", "error");
+    }
+  }
+
+  async subscribeWebSub(channelId) {
+    this.showToast("Đang gửi yêu cầu đăng ký WebSub...", "info");
+    try {
+      const res = await this.fetchWithAuth(`/api/channels/${channelId}/subscribe-websub`, { method: "POST" });
+      if (res.ok) {
+        const data = await res.json();
+        this.showToast(data.message, "success");
+        this.loadChannels();
+      } else {
+        const err = await res.json();
+        throw new Error(err.detail);
+      }
+    } catch (e) {
+      this.showToast(`Lỗi WebSub: ${e.message}`, "error");
+    }
+  }
+
+  // -------------------------------------------------------------
+  // Videos Tab
+  // -------------------------------------------------------------
+  async loadVideos(silent = false) {
+    try {
+      const filterEl = document.getElementById("video-filter-status");
+      const status = filterEl ? filterEl.value : "";
+      const url = status ? `/api/videos?status=${status}` : "/api/videos";
+
+      const res = await this.fetchWithAuth(url);
+      if (!res.ok) return;
+      const videos = await res.json();
+
+      const tbody = document.getElementById("videos-table-body");
+      if (!videos || videos.length === 0) {
+        tbody.innerHTML = `<tr><td colspan="6" style="text-align: center; padding: 3rem; color: var(--text-muted);">Không có video nào trong danh sách.</td></tr>`;
+        return;
+      }
+
+      tbody.innerHTML = videos.map(v => {
+        let statusBadge = "";
+        switch (v.status) {
+          case "queued": statusBadge = `<span class="badge badge-muted">Hàng chờ</span>`; break;
+          case "downloading": statusBadge = `<span class="badge badge-warning">Đang tải...</span>`; break;
+          case "downloaded": statusBadge = `<span class="badge badge-primary">Đã tải</span>`; break;
+          case "processing": statusBadge = `<span class="badge badge-warning">Đang xử lý</span>`; break;
+          case "ready": statusBadge = `<span class="badge badge-primary">Sẵn sàng đăng</span>`; break;
+          case "uploading": statusBadge = `<span class="badge badge-warning">Đang upload</span>`; break;
+          case "sent_pending_verification": statusBadge = `<span class="badge badge-warning">Chờ xác minh</span>`; break;
+          case "published": statusBadge = `<span class="badge badge-success">Đã công khai</span>`; break;
+          case "draft": statusBadge = `<span class="badge badge-success">Bản nháp TikTok</span>`; break;
+          case "dry_run": statusBadge = `<span class="badge badge-muted">Dry-Run</span>`; break;
+          case "failed": statusBadge = `<span class="badge badge-danger">Lỗi</span>`; break;
+          case "skipped": statusBadge = `<span class="badge badge-muted">Bỏ qua</span>`; break;
+          default: statusBadge = `<span class="badge badge-muted">${v.status}</span>`;
+        }
+
+        let sourceBadge = `<span class="badge badge-muted">${v.detection_source}</span>`;
+        if (v.detection_source === "websub") sourceBadge = `<span class="badge badge-success">WebSub Webhook</span>`;
+        else if (v.detection_source === "api_playlist") sourceBadge = `<span class="badge badge-primary">API Uploads</span>`;
+        else if (v.detection_source === "atom_feed") sourceBadge = `<span class="badge badge-warning">Atom Feed</span>`;
+
+        return `
+          <tr>
+            <td>
+              <div style="display: flex; gap: 0.75rem; align-items: center;">
+                <img src="${v.thumbnail_url || ''}" style="width: 72px; height: 42px; object-fit: cover; border-radius: 4px; background: #000;">
+                <div>
+                  <div style="font-weight: 700; max-width: 320px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">${v.title}</div>
+                  <div style="font-size: 0.75rem; color: var(--text-muted);">
+                    <code>${v.youtube_video_id}</code> | <a href="${v.youtube_url}" target="_blank" style="color: var(--primary); text-decoration: none;">Xem link ↗</a>
+                  </div>
+                </div>
+              </div>
+            </td>
+            <td><strong>${v.channel_title || ""}</strong></td>
+            <td>${sourceBadge}</td>
+            <td style="font-size: 0.775rem;">${new Date(v.detected_at).toLocaleString()}</td>
+            <td>${statusBadge}</td>
+            <td>
+              <button class="btn btn-secondary btn-sm" onclick="app.openVideoDetail(${v.id})">Chi tiết</button>
+            </td>
+          </tr>
+        `;
+      }).join("");
+
+    } catch (e) {
+      console.error("Load videos error:", e);
+    }
+  }
+
+  async openVideoDetail(videoId) {
+    this.activeVideoDetailId = videoId;
+    try {
+      const res = await this.fetchWithAuth(`/api/videos/${videoId}`);
+      if (!res.ok) return;
+      const v = await res.json();
+
+      document.getElementById("detail-thumb").src = v.thumbnail_url || "";
+      document.getElementById("detail-title").textContent = v.title;
+      document.getElementById("detail-video-id").textContent = v.youtube_video_id;
+      document.getElementById("detail-channel-title").textContent = v.channel_title || "";
+      document.getElementById("detail-yt-link").href = v.youtube_url;
+
+      document.getElementById("detail-raw-size").textContent = v.raw_file_size ? `${(v.raw_file_size / (1024*1024)).toFixed(1)} MB` : "Chưa tải";
+      document.getElementById("detail-proc-size").textContent = v.processed_file_size ? `${(v.processed_file_size / (1024*1024)).toFixed(1)} MB` : "Chưa xử lý";
+      document.getElementById("detail-res").textContent = v.width && v.height ? `${v.width}x${v.height}` : "--";
+      document.getElementById("detail-duration").textContent = v.duration_seconds ? `${Math.round(v.duration_seconds)}s` : "--";
+      document.getElementById("detail-sha256").textContent = v.processed_file_sha256 || v.raw_file_sha256 || "--";
+
+      const timelineEl = document.getElementById("detail-timeline");
+      if (v.logs && v.logs.length > 0) {
+        timelineEl.innerHTML = v.logs.map(log => `
+          <div class="timeline-item ${log.status}">
+            <div class="timeline-dot"></div>
+            <div class="timeline-header">
+              <span>${log.step}</span>
+              <span class="timeline-time">${new Date(log.created_at).toLocaleTimeString()}</span>
+            </div>
+            <div class="timeline-body">${log.message}</div>
+          </div>
+        `).join("");
+      } else {
+        timelineEl.innerHTML = `<div style="color: var(--text-muted); font-size: 0.8rem;">Chưa có nhật ký ghi nhận.</div>`;
+      }
+
+      this.openModal("modal-video-detail");
+    } catch (e) {
+      this.showToast("Không thể tải chi tiết video", "error");
+    }
+  }
+
+  async actionRetryVideo() {
+    if (!this.activeVideoDetailId) return;
+    try {
+      const res = await this.fetchWithAuth(`/api/videos/${this.activeVideoDetailId}/retry`, { method: "POST" });
+      if (res.ok) {
+        this.showToast("Đã đưa video vào hàng chờ thử lại!", "success");
+        this.openVideoDetail(this.activeVideoDetailId);
+        this.loadVideos();
+      }
+    } catch (e) {
+      this.showToast("Lỗi khi thử lại video", "error");
+    }
+  }
+
+  async actionSkipVideo() {
+    if (!this.activeVideoDetailId) return;
+    try {
+      const res = await this.fetchWithAuth(`/api/videos/${this.activeVideoDetailId}/skip`, { method: "POST" });
+      if (res.ok) {
+        this.showToast("Đã đánh dấu bỏ qua video này", "success");
+        this.openVideoDetail(this.activeVideoDetailId);
+        this.loadVideos();
+      }
+    } catch (e) {
+      this.showToast("Lỗi khi bỏ qua video", "error");
+    }
+  }
+
+  openManualPostModal() {
+    const title = document.getElementById("detail-title").textContent;
+    document.getElementById("manual-post-caption").value = `${title} #shorts #reels`;
+    this.openModal("modal-manual-post");
+  }
+
+  async submitManualPost() {
+    if (!this.activeVideoDetailId) return;
+    const caption = document.getElementById("manual-post-caption").value.trim();
+
+    this.showToast("Đang tiến hành đăng video lên TikTok...", "info");
+    try {
+      const res = await this.fetchWithAuth(`/api/videos/${this.activeVideoDetailId}/manual-post`, {
+        method: "POST",
+        body: JSON.stringify({ custom_caption: caption })
+      });
+      if (res.ok) {
+        const data = await res.json();
+        this.showToast(data.message, "success");
+        this.closeModal("modal-manual-post");
+        this.openVideoDetail(this.activeVideoDetailId);
+        this.loadVideos();
+      } else {
+        const err = await res.json();
+        throw new Error(err.detail);
+      }
+    } catch (e) {
+      this.showToast(`Lỗi khi đăng TikTok: ${e.message}`, "error");
+    }
+  }
+
+  // -------------------------------------------------------------
+  // Settings Tab & In-App Updater
+  // -------------------------------------------------------------
+  async loadSettings() {
+    try {
+      const res = await this.fetchWithAuth("/api/settings");
+      if (!res.ok) return;
+      const s = await res.json();
+
+      document.getElementById("setting-dry-run").checked = s.dry_run;
+      document.getElementById("setting-storage-dir").value = s.storage_dir;
+      document.getElementById("setting-max-storage").value = s.max_storage_gb;
+      document.getElementById("setting-retention-policy").value = s.retention_policy;
+
+      const ytHelp = document.getElementById("setting-youtube-key-help");
+      if (ytHelp) {
+        ytHelp.textContent = s.youtube_api_key_configured
+          ? `Đã lưu trong SQLite: ${s.youtube_api_key_masked} (Không cần cấu hình lại trừ khi muốn đổi key mới)`
+          : `Chưa cấu hình. (Đang dùng Atom Feed làm dự phòng)`;
+      }
+
+      const webhookUrlInput = document.getElementById("setting-webhook-url");
+      if (webhookUrlInput) {
+        webhookUrlInput.value = s.webhook_base_url || "";
+        this.onTunnelUrlInput(s.webhook_base_url || "");
+      }
+
+      const verBadge = document.getElementById("badge-current-version");
+      if (verBadge) verBadge.textContent = `v${s.app_version}`;
+
+    } catch (e) {
+      console.error("Load settings error:", e);
+    }
+  }
+
+  onTunnelUrlInput(val) {
+    const previewEl = document.getElementById("setting-callback-url-preview");
+    if (!previewEl) return;
+    val = (val || "").trim().replace(/\/+$/, "");
+    if (!val) {
+      previewEl.value = "Chưa cấu hình URL Tunnel";
+      return;
+    }
+    // Clean accidental webhook path suffixes
+    if (val.endsWith("/api/webhook/websub")) {
+      val = val.substring(0, val.length - "/api/webhook/websub".length).replace(/\/+$/, "");
+    }
+    previewEl.value = `${val}/api/webhook/websub`;
+  }
+
+  copyCallbackUrl() {
+    const previewEl = document.getElementById("setting-callback-url-preview");
+    if (!previewEl || !previewEl.value || previewEl.value.startsWith("Chưa")) {
+      this.showToast("Chưa có URL Callback hoàn chỉnh để sao chép", "warning");
+      return;
+    }
+    navigator.clipboard.writeText(previewEl.value).then(() => {
+      this.showToast("Đã sao chép URL Callback vào clipboard!", "success");
+    }).catch(() => {
+      previewEl.select();
+      document.execCommand("copy");
+      this.showToast("Đã sao chép URL Callback!", "success");
+    });
+  }
+
+  toggleApiKeyVisibility(inputId) {
+    const input = document.getElementById(inputId);
+    if (!input) return;
+    input.type = input.type === "password" ? "text" : "password";
+  }
+
+  async testTunnelConnection() {
+    const rawUrl = document.getElementById("setting-webhook-url").value.trim();
+    if (!rawUrl) {
+      this.showToast("Vui lòng nhập URL Cloudflare Tunnel trước khi kiểm tra.", "warning");
+      return;
+    }
+
+    const btn = document.getElementById("btn-test-tunnel");
+    const alertBox = document.getElementById("tunnel-test-alert");
+    btn.textContent = "Đang kiểm tra kết nối...";
+    btn.disabled = true;
+    alertBox.style.display = "none";
+
+    try {
+      const res = await this.fetchWithAuth("/api/settings/test-tunnel", {
+        method: "POST",
+        body: JSON.stringify({ url: rawUrl })
+      });
+
+      const data = await res.json();
+      alertBox.style.display = "block";
+
+      if (data.success) {
+        alertBox.style.background = "#f0fdf4";
+        alertBox.style.border = "1px solid #86efac";
+        alertBox.style.color = "#166534";
+        alertBox.innerHTML = `<strong>✓ THÀNH CÔNG:</strong> ${data.message}<br><small style="margin-top:4px;display:block;">URL: <code>${data.callback_url}</code> (Cổng xác minh: 8001)</small>`;
+        this.showToast("Kết nối Cloudflare Tunnel thành công!", "success");
+      } else {
+        alertBox.style.background = "#fef2f2";
+        alertBox.style.border = "1px solid #fca5a5";
+        alertBox.style.color = "#991b1b";
+        alertBox.innerHTML = `<strong>✗ CẢNH BÁO / LỖI:</strong> ${data.message}`;
+        this.showToast("Kiểm tra kết nối thất bại.", "error");
+      }
+    } catch (e) {
+      alertBox.style.display = "block";
+      alertBox.style.background = "#fef2f2";
+      alertBox.style.border = "1px solid #fca5a5";
+      alertBox.style.color = "#991b1b";
+      alertBox.innerHTML = `<strong>✗ LỖI KẾT NỐI:</strong> ${e.message}`;
+      this.showToast("Lỗi kiểm tra URL Tunnel", "error");
+    } finally {
+      btn.textContent = "⚡ Kiểm tra kết nối";
+      btn.disabled = false;
+    }
+  }
+
+  async resubscribeAllChannels() {
+    const btn = document.getElementById("btn-resubscribe-all");
+    btn.textContent = "Đang đăng ký lại...";
+    btn.disabled = true;
+
+    try {
+      const res = await this.fetchWithAuth("/api/settings/resubscribe-all", { method: "POST" });
+      if (!res.ok) {
+        const err = await res.json();
+        throw new Error(err.detail || "Đăng ký lại WebSub thất bại");
+      }
+      const data = await res.json();
+      this.showToast(`Đã gửi yêu cầu đăng ký lại WebSub cho ${data.total} kênh!`, "success");
+    } catch (e) {
+      this.showToast(e.message, "error");
+    } finally {
+      btn.textContent = "🔄 Đăng ký lại WebSub cho tất cả kênh";
+      btn.disabled = false;
+    }
+  }
+
+  async saveSettings(e) {
+    e.preventDefault();
+    const payload = {
+      dry_run: document.getElementById("setting-dry-run").checked,
+      storage_dir: document.getElementById("setting-storage-dir").value.trim(),
+      max_storage_gb: parseFloat(document.getElementById("setting-max-storage").value),
+      retention_policy: document.getElementById("setting-retention-policy").value,
+      webhook_base_url: document.getElementById("setting-webhook-url").value.trim()
+    };
+
+    const ytKey = document.getElementById("setting-youtube-key").value.trim();
+    if (ytKey) payload.youtube_api_key = ytKey;
+
+    try {
+      const res = await this.fetchWithAuth("/api/settings", {
+        method: "PUT",
+        body: JSON.stringify(payload)
+      });
+      if (res.ok) {
+        this.showToast("Đã lưu toàn bộ cài đặt vào cơ sở dữ liệu thành công!", "success");
+        document.getElementById("setting-youtube-key").value = "";
+        this.loadSettings();
+      } else {
+        const err = await res.json();
+        throw new Error(err.detail || "Không thể lưu cài đặt");
+      }
+    } catch (e) {
+      this.showToast(`Lỗi lưu cài đặt: ${e.message}`, "error");
+    }
+  }
+
+  async checkAppUpdate() {
+    const btn = document.getElementById("btn-check-update");
+    const statusText = document.getElementById("update-check-status");
+    const infoBox = document.getElementById("update-info-box");
+
+    btn.textContent = "Đang kiểm tra GitHub...";
+    btn.disabled = true;
+    statusText.textContent = "Đang kết nối GitHub Releases...";
+
+    try {
+      const res = await this.fetchWithAuth("/api/settings/check-update");
+      if (!res.ok) {
+        throw new Error(`HTTP ${res.status}`);
+      }
+      const data = await res.json();
+      this.latestUpdateInfo = data;
+
+      statusText.textContent = data.message;
+
+      if (data.has_update) {
+        infoBox.style.display = "block";
+        document.getElementById("update-release-title").textContent = data.release_name || `Bản phát hành v${data.latest_version}`;
+        const sizeMb = data.asset_size ? `${(data.asset_size / (1024*1024)).toFixed(1)} MB` : "Chưa rõ";
+        const dateStr = data.published_at ? new Date(data.published_at).toLocaleDateString() : "--";
+        document.getElementById("update-meta-info").textContent = `Kích thước: ${sizeMb} | Ngày phát hành: ${dateStr}`;
+        document.getElementById("update-release-notes").innerHTML = (data.release_notes || "").replace(/\n/g, "<br>");
+        document.getElementById("update-sha256-preview").textContent = data.sha256 || "Sẽ tự tính và kiểm tra khi tải";
+        this.showToast("Đã tìm thấy bản cập nhật mới!", "success");
+      } else {
+        infoBox.style.display = "none";
+        this.showToast(data.message, "info");
+      }
+
+    } catch (e) {
+      statusText.textContent = `Lỗi kiểm tra cập nhật: ${e.message}`;
+      this.showToast(`Lỗi kiểm tra cập nhật: ${e.message}`, "error");
+    } finally {
+      btn.textContent = "🔍 Kiểm tra bản cập nhật";
+      btn.disabled = false;
+    }
+  }
+
+  async applyAppUpdate() {
+    if (!this.latestUpdateInfo || !this.latestUpdateInfo.download_url) {
+      this.showToast("Không tìm thấy link tải bản cập nhật hợp lệ.", "error");
+      return;
+    }
+
+    if (!confirm(`Xác nhận cài đặt bản cập nhật v${this.latestUpdateInfo.latest_version}?\n\nỨng dụng sẽ tự động tải, kiểm tra mã SHA-256, sao lưu bản cũ và khởi động lại sau vài giây.`)) {
+      return;
+    }
+
+    const btn = document.getElementById("btn-apply-update");
+    btn.textContent = "Đang tải & xác minh SHA-256...";
+    btn.disabled = true;
+
+    try {
+      const res = await this.fetchWithAuth("/api/settings/apply-update", {
+        method: "POST",
+        body: JSON.stringify({
+          download_url: this.latestUpdateInfo.download_url,
+          expected_sha256: this.latestUpdateInfo.sha256
+        })
+      });
+
+      if (!res.ok) {
+        const err = await res.json();
+        throw new Error(err.detail || "Không thể khởi chạy bộ cập nhật");
+      }
+
+      const result = await res.json();
+      alert("✓ " + result.message);
+      this.showToast("Đang khởi động lại ứng dụng...", "info");
+
+    } catch (e) {
+      this.showToast(`Lỗi cập nhật: ${e.message}`, "error");
+      btn.textContent = "⚡ Tải & Cài đặt cập nhật ngay";
+      btn.disabled = false;
+    }
+  }
+
+  // -------------------------------------------------------------
+  // GenLogin Helpers
+  // -------------------------------------------------------------
+  async discoverGenLoginProfiles() {
+    try {
+      const res = await this.fetchWithAuth("/api/genlogin/profiles");
+      if (!res.ok) return;
+      const data = await res.json();
+      const select = document.getElementById("dashboard-genlogin-profile");
+      if (!select) return;
+
+      const items = data.items || [];
+      if (items.length > 0) {
+        select.innerHTML = items.map(p => `<option value="${p.profile_id}">${p.title || p.profile_id}</option>`).join("");
+        document.getElementById("tiktok-status-badge").className = "badge badge-success";
+        document.getElementById("tiktok-status-badge").textContent = `${items.length} Profiles`;
+      } else {
+        select.innerHTML = `<option value="">Không tìm thấy profile nào</option>`;
+      }
+    } catch (e) {
+      console.warn("Discover profiles error:", e);
+    }
+  }
+
+  async prepareGenLoginProfile() {
+    const select = document.getElementById("dashboard-genlogin-profile");
+    if (!select || !select.value) {
+      this.showToast("Vui lòng chọn profile GenLogin trước", "warning");
+      return;
+    }
+    this.showToast("Đang kết nối profile và mở tab TikTok upload...", "info");
+    try {
+      const res = await this.fetchWithAuth(`/api/genlogin/profiles/${select.value}/open-upload`, { method: "POST" });
+      if (res.ok) {
+        const data = await res.json();
+        this.showToast(data.message || "Đã mở tab TikTok upload thành công!", "success");
+      } else {
+        const err = await res.json();
+        throw new Error(err.detail);
+      }
+    } catch (e) {
+      this.showToast(`Lỗi mở tab: ${e.message}`, "error");
+    }
+  }
+
+  // -------------------------------------------------------------
+  // Modals & Toasts
+  // -------------------------------------------------------------
+  openModal(modalId) {
+    const el = document.getElementById(modalId);
+    if (el) el.classList.add("active");
+  }
+
+  closeModal(modalId) {
+    const el = document.getElementById(modalId);
+    if (el) el.classList.remove("active");
+  }
+
+  showToast(message, type = "info") {
+    const container = document.getElementById("toast-container");
+    if (!container) return;
+
+    const toast = document.createElement("div");
+    toast.className = `toast toast-${type}`;
+    toast.textContent = message;
+    container.appendChild(toast);
+
+    setTimeout(() => {
+      toast.style.opacity = "0";
+      toast.style.transition = "opacity 0.3s ease";
+      setTimeout(() => toast.remove(), 300);
+    }, 4000);
+  }
+}
+
+const app = new App();

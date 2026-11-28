@@ -1,0 +1,777 @@
+<!DOCTYPE html>
+<html lang="vi">
+
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>YouTube to TikTok 24/7 Monitor & Publisher</title>
+  <link rel="stylesheet" href="/static/style.css">
+  <link rel="icon"
+    href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='%23ef4444'><path d='M19.615 3.184c-3.604-.246-11.631-.245-15.23 0-3.897.266-4.356 2.62-4.385 8.816.029 6.185.484 8.549 4.385 8.816 3.6.245 11.626.246 15.23 0 3.897-.266 4.356-2.62 4.385-8.816-.029-6.185-.484-8.549-4.385-8.816zm-10.615 12.816v-8l8 3.993-8 4.007z'/></svg>">
+</head>
+
+<body>
+
+  <!-- Header -->
+  <header>
+    <div class="header-container">
+      <div class="brand">
+        <div class="brand-icon">▶</div>
+        <div class="brand-text">
+          <span class="brand-title">YT ➔ TikTok 24/7</span>
+          <span class="brand-version" id="header-version">v1.0.0</span>
+        </div>
+      </div>
+
+      <nav class="nav-tabs" id="main-nav">
+        <button class="nav-tab-btn active" data-tab="dashboard">
+          <span>📊</span> Tổng quan
+        </button>
+        <button class="nav-tab-btn" data-tab="channels">
+          <span>📺</span> Kênh YouTube
+        </button>
+        <button class="nav-tab-btn" data-tab="videos">
+          <span>🎬</span> Danh sách Video
+        </button>
+        <button class="nav-tab-btn" data-tab="settings">
+          <span>⚙️</span> Cài đặt & Cập nhật
+        </button>
+      </nav>
+
+      <div class="header-actions">
+        <span class="badge badge-success" title="Quản trị nội bộ bảo mật trên loopback">● 127.0.0.1:8000</span>
+        <span id="dry-run-indicator" class="badge badge-warning" style="display:none;">THỬ NGHIỆM</span>
+      </div>
+    </div>
+  </header>
+
+  <!-- Live Top Status Bar (Dual-Port & System Metrics) -->
+  <aside class="live-status-bar" aria-label="Thanh trạng thái hệ thống">
+    <div class="status-bar-container">
+      <div class="status-chip" id="chip-app-status">
+        <span class="status-dot green"></span>
+        <span class="chip-label">Ứng dụng:</span>
+        <strong class="chip-val">127.0.0.1:8000</strong>
+      </div>
+
+      <div class="status-chip" id="chip-websub-port">
+        <span class="status-dot green"></span>
+        <span class="chip-label">Cổng WebSub:</span>
+        <strong class="chip-val">8001 (Cô lập)</strong>
+      </div>
+
+      <div class="status-chip" id="chip-tunnel-status">
+        <span class="status-dot" id="dot-tunnel"></span>
+        <span class="chip-label">Cloudflare Tunnel:</span>
+        <strong class="chip-val" id="val-tunnel-status">Đang kiểm tra...</strong>
+      </div>
+
+      <div class="status-chip">
+        <span class="status-dot green"></span>
+        <span class="chip-label">Kênh theo dõi:</span>
+        <strong class="chip-val" id="top-stat-channels">0/0</strong>
+      </div>
+
+      <div class="status-chip">
+        <span class="status-dot blue"></span>
+        <span class="chip-label">Hàng chờ:</span>
+        <strong class="chip-val" id="top-stat-queue">0</strong>
+      </div>
+
+      <div class="status-chip">
+        <span class="status-dot amber"></span>
+        <span class="chip-label">Chế độ:</span>
+        <strong class="chip-val" id="top-stat-mode">Dry-Run</strong>
+      </div>
+    </div>
+  </aside>
+
+  <!-- Main Content Area -->
+  <main>
+
+    <!-- Tab 1: Dashboard / Tổng quan -->
+    <section id="tab-dashboard" class="tab-pane active">
+
+      <!-- First-time Onboarding Wizard Guide (Dismissible) -->
+      <div class="onboarding-card" id="onboarding-guide">
+        <div class="onboarding-header">
+          <div style="display: flex; align-items: center; gap: 0.6rem;">
+            <span class="onboarding-icon">🚀</span>
+            <h3 style="font-size: 1.05rem; font-weight: 700;">Hướng dẫn thiết lập 24/7 lần đầu</h3>
+          </div>
+          <button class="btn-text-close" onclick="app.dismissOnboarding()" title="Ẩn hướng dẫn">&times;</button>
+        </div>
+        <p class="onboarding-desc">
+          Ứng dụng sử dụng kiến trúc <strong>2 cổng an toàn</strong>: cổng 8000 chỉ mở trên máy bạn (127.0.0.1), và cổng
+          8001 mở riêng cho Cloudflare Tunnel nhận WebSub từ Google Hub.
+        </p>
+
+        <div class="stepper-grid">
+          <div class="step-item" onclick="app.switchTab('settings')">
+            <div class="step-num">1</div>
+            <div class="step-content">
+              <strong>Quick Tunnel (Cổng 8001)</strong>
+              <span>Chạy <code>cloudflared tunnel --url http://127.0.0.1:8001</code> và dán URL vào Cài đặt.</span>
+            </div>
+          </div>
+
+          <div class="step-item" onclick="app.switchTab('settings')">
+            <div class="step-num">2</div>
+            <div class="step-content">
+              <strong>Kiểm tra kết nối WebSub</strong>
+              <span>Bấm "Kiểm tra kết nối" trong Cài đặt để xác nhận Google Hub có thể gửi thông báo.</span>
+            </div>
+          </div>
+
+          <div class="step-item" onclick="app.switchTab('settings')">
+            <div class="step-num">3</div>
+            <div class="step-content">
+              <strong>YouTube API Key (Tùy chọn)</strong>
+              <span>Dán API Key v3 để quét bù và tra cứu kênh. (WebSub hoạt động độc lập không cần key).</span>
+            </div>
+          </div>
+
+          <div class="step-item">
+            <div class="step-num">4</div>
+            <div class="step-content">
+              <strong>GenLogin TikTok Profile</strong>
+              <span>Mở app GenLogin trên máy, tạo/chọn profile TikTok và đăng nhập sẵn tài khoản.</span>
+            </div>
+          </div>
+
+          <div class="step-item" onclick="app.openModal('modal-add-channel')">
+            <div class="step-num">5</div>
+            <div class="step-content">
+              <strong>Thêm kênh YouTube</strong>
+              <span>Dán link kênh /@handle hoặc /channel/ID, gán profile GenLogin và bắt đầu theo dõi.</span>
+            </div>
+          </div>
+
+          <div class="step-item">
+            <div class="step-num">6</div>
+            <div class="step-content">
+              <strong>Chạy thử an toàn (Dry-Run)</strong>
+              <span>Giữ Dry-Run bật để kiểm tra tự động tải video mà không đăng thật lên TikTok.</span>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Metric Cards -->
+      <div class="grid-cards">
+        <div class="card">
+          <div class="card-title">Kênh đang theo dõi</div>
+          <div class="card-value" id="stat-active-channels">0 / 0</div>
+          <div class="card-subtitle">Kênh hoạt động liên tục 24/7</div>
+        </div>
+        <div class="card">
+          <div class="card-title">Tổng số video ghi nhận</div>
+          <div class="card-value" id="stat-total-videos">0</div>
+          <div class="card-subtitle">Phát hiện từ WebSub, API & Feed</div>
+        </div>
+        <div class="card">
+          <div class="card-title">Hàng chờ xử lý</div>
+          <div class="card-value" id="stat-queue-pending">0</div>
+          <div class="card-subtitle">Đang tải / Xử lý / Sẵn sàng đăng</div>
+        </div>
+        <div class="card">
+          <div class="card-title">Đã chuyển TikTok</div>
+          <div class="card-value" id="stat-published">0</div>
+          <div class="card-subtitle">Đăng trực tiếp hoặc đưa vào Bản nháp</div>
+        </div>
+      </div>
+
+      <div
+        style="display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 1.25rem; margin-bottom: 1.5rem;">
+        <!-- Card: Storage -->
+        <div class="card">
+          <div class="card-title">
+            <span>Dung lượng lưu trữ</span>
+            <span id="storage-percent-badge" class="badge badge-primary">0%</span>
+          </div>
+          <div class="progress-bar-bg">
+            <div id="storage-progress-bar" class="progress-bar-fill" style="width: 0%;"></div>
+          </div>
+          <div
+            style="display: flex; justify-content: space-between; font-size: 0.8rem; color: var(--text-muted); margin-top: 0.5rem;">
+            <span>Đã dùng: <strong id="storage-used-gb">0 GB</strong> / <span id="storage-max-gb">50 GB</span></span>
+            <span>Ổ đĩa còn trống: <strong id="storage-free-gb">0 GB</strong></span>
+          </div>
+          <div class="card-subtitle" id="storage-policy-desc">Chính sách: Xóa file gốc sau khi xử lý</div>
+        </div>
+
+        <!-- Card: YouTube Quota -->
+        <div class="card">
+          <div class="card-title">
+            <span>Hạn mức YouTube API hôm nay</span>
+            <span id="quota-status-badge" class="badge badge-success">Bình thường</span>
+          </div>
+          <div class="progress-bar-bg">
+            <div id="quota-progress-bar" class="progress-bar-fill" style="width: 0%;"></div>
+          </div>
+          <div
+            style="display: flex; justify-content: space-between; font-size: 0.8rem; color: var(--text-muted); margin-top: 0.5rem;">
+            <span>Đã dùng: <strong id="quota-used">0</strong> / 10,000 units</span>
+            <span>Dự kiến hết ngày: <strong id="quota-projected">0</strong></span>
+          </div>
+          <div class="card-subtitle">Tự động giãn chu kỳ kiểm tra khi có nhiều kênh</div>
+        </div>
+
+        <!-- Card: GenLogin Profiles -->
+        <div class="card">
+          <div class="card-title">
+            <span>GenLogin TikTok Profiles</span>
+            <span id="tiktok-status-badge" class="badge badge-muted">Chưa kiểm tra</span>
+          </div>
+          <div style="margin-top: 0.5rem;">
+            <div style="font-weight: 700; font-size: 1rem;" id="tiktok-account-name">GenLogin Local API: 127.0.0.1:55550
+            </div>
+            <div style="font-size: 0.8rem; color: var(--text-muted);" id="tiktok-account-details">Chạy GenLogin trên
+              cùng máy tính để tự động upload TikTok</div>
+          </div>
+          <div style="display:flex;gap:.5rem;margin-top:.75rem;flex-wrap:wrap;">
+            <select id="dashboard-genlogin-profile" class="form-control" style="flex:1;min-width:140px;">
+              <option value="">Chọn profile</option>
+            </select>
+            <button class="btn btn-secondary btn-sm" onclick="app.discoverGenLoginProfiles()">Tìm profile
+              GenLogin</button>
+            <button class="btn btn-secondary btn-sm" onclick="app.prepareGenLoginProfile()">Mở tab TikTok
+              upload</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- Workers health -->
+      <div class="card" style="margin-bottom: 1.5rem;">
+        <div class="card-title">Sức khỏe Worker 24/7 & Cổng kết nối</div>
+        <div style="display: flex; gap: 2rem; flex-wrap: wrap; margin-top: 0.5rem;">
+          <div>
+            <span>Quét kênh (Poller Scheduler): </span>
+            <span id="worker-poller-status" class="badge badge-success">Đang chạy</span>
+            <div style="font-size: 0.75rem; color: var(--text-muted); margin-top: 0.2rem;" id="worker-poller-last">Lần
+              chạy cuối: Vừa xong</div>
+          </div>
+          <div>
+            <span>Hàng chờ (Queue Worker): </span>
+            <span id="worker-queue-status" class="badge badge-success">Đang chạy</span>
+            <div style="font-size: 0.75rem; color: var(--text-muted); margin-top: 0.2rem;" id="worker-queue-last">Lần
+              chạy cuối: Vừa xong</div>
+          </div>
+          <div>
+            <span>Cổng WebSub cô lập: </span>
+            <span class="badge badge-success">Cổng 8001</span>
+            <div style="font-size: 0.75rem; color: var(--text-muted); margin-top: 0.2rem;">Chỉ nhận callback từ Google
+              Hub</div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Recent errors -->
+      <div class="card">
+        <div class="card-title">Lỗi gần đây (Cần chú ý)</div>
+        <div class="table-responsive" style="margin-top: 0.5rem;">
+          <table>
+            <thead>
+              <tr>
+                <th>Thời điểm</th>
+                <th>Video ID</th>
+                <th>Bước xử lý</th>
+                <th>Nội dung lỗi</th>
+              </tr>
+            </thead>
+            <tbody id="recent-errors-body">
+              <tr>
+                <td colspan="4" style="text-align: center; color: var(--text-muted);">Không có lỗi nào gần đây</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <!-- Tab 2: Quản lý kênh YouTube -->
+    <section id="tab-channels" class="tab-pane">
+      <div class="actions-bar">
+        <div>
+          <h2 style="font-size: 1.25rem; font-weight: 700;">Danh sách kênh YouTube đang theo dõi</h2>
+          <p style="font-size: 0.825rem; color: var(--text-muted);">Hệ thống theo dõi liên tục 24/7 qua WebSub kết hợp
+            quét bù định kỳ</p>
+        </div>
+        <button class="btn btn-primary" onclick="app.openModal('modal-add-channel')">
+          <span>+</span> Thêm kênh mới
+        </button>
+      </div>
+
+      <div class="table-responsive">
+        <table>
+          <thead>
+            <tr>
+              <th>Kênh</th>
+              <th>Channel ID</th>
+              <th>Chu kỳ quét</th>
+              <th>WebSub Hub</th>
+              <th>YouTube API</th>
+              <th>Lần phát hiện cuối</th>
+              <th>Trạng thái</th>
+              <th>Hành động</th>
+            </tr>
+          </thead>
+          <tbody id="channels-table-body">
+            <tr>
+              <td colspan="8" style="text-align: center; padding: 2rem;">Đang tải danh sách kênh...</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- Tab 3: Danh sách Video -->
+    <section id="tab-videos" class="tab-pane">
+      <div class="actions-bar">
+        <div>
+          <h2 style="font-size: 1.25rem; font-weight: 700;">Danh sách Video ghi nhận</h2>
+          <p style="font-size: 0.825rem; color: var(--text-muted);">Theo dõi từng bước tải video, xử lý khung hình và
+            đăng TikTok</p>
+        </div>
+        <div style="display: flex; gap: 0.5rem;">
+          <select id="video-filter-status" class="form-control" onchange="app.loadVideos()" style="width: auto;">
+            <option value="">Tất cả trạng thái</option>
+            <option value="detected">Mới phát hiện</option>
+            <option value="queued">Trong hàng chờ</option>
+            <option value="downloading">Đang tải</option>
+            <option value="processing">Đang xử lý</option>
+            <option value="ready">Sẵn sàng đăng</option>
+            <option value="uploading">Đang upload</option>
+            <option value="published">Đã công khai</option>
+            <option value="draft">Bản nháp</option>
+            <option value="dry_run">Dry-Run (Mô phỏng)</option>
+            <option value="failed">Lỗi</option>
+          </select>
+          <button class="btn btn-secondary" onclick="app.loadVideos()">Làm mới</button>
+        </div>
+      </div>
+
+      <div class="table-responsive">
+        <table>
+          <thead>
+            <tr>
+              <th>Video</th>
+              <th>Kênh</th>
+              <th>Nguồn phát hiện</th>
+              <th>Thời điểm</th>
+              <th>Trạng thái</th>
+              <th>Hành động</th>
+            </tr>
+          </thead>
+          <tbody id="videos-table-body">
+            <tr>
+              <td colspan="6" style="text-align: center; padding: 2rem;">Đang tải danh sách video...</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- Tab 4: Cài đặt & Cập nhật -->
+    <section id="tab-settings" class="tab-pane">
+      <div style="max-width: 900px; margin: 0 auto;">
+        <h2 style="font-size: 1.35rem; font-weight: 700; margin-bottom: 1.25rem;">Cài đặt hệ thống & Cập nhật phiên bản
+        </h2>
+
+        <form id="settings-form" onsubmit="app.saveSettings(event)">
+
+          <!-- CARD 1: CLOUDFLARE QUICK TUNNEL & WEBSUB CALLBACK -->
+          <div class="card" style="margin-bottom: 1.5rem; border-left: 4px solid #06b6d4;">
+            <div class="card-title" style="display: flex; justify-content: space-between; align-items: center;">
+              <span>🌐 Cloudflare Quick Tunnel & WebSub Callback</span>
+              <span class="badge badge-primary">Cổng WebSub: 8001</span>
+            </div>
+
+            <div class="info-callout" style="margin: 0.75rem 0;">
+              <strong>ℹ️ Nguyên lý hoạt động WebSub & Kiến trúc 2 cổng:</strong>
+              <ul style="margin: 0.35rem 0 0 1.25rem; font-size: 0.835rem; line-height: 1.6;">
+                <li><strong>WebSub không cần API key riêng:</strong> Google Hub gọi trực tiếp về máy bạn khi có video
+                  mới.</li>
+                <li><strong>Bảo mật 2 cổng:</strong> Giao diện quản trị chỉ nghe trên <code>127.0.0.1:8000</code>. Quick
+                  Tunnel chỉ được trỏ vào cổng WebSub <code>8001</code>. Mọi truy cập trái phép từ Internet vào cổng
+                  8001 sẽ bị chặn (HTTP 404).</li>
+                <li><strong>Khi chạy lại Quick Tunnel:</strong> Nếu URL tunnel đổi, chỉ cần dán URL mới vào đây và bấm
+                  <em>"Lưu & Đăng ký lại WebSub"</em>. Muốn ổn định 24/7 dài lâu, hãy dùng Cloudflare Named Tunnel hoặc
+                  VPS HTTPS.</li>
+              </ul>
+            </div>
+
+            <div class="form-group">
+              <label class="form-label">
+                <strong>URL Cloudflare Quick Tunnel hoặc HTTPS cố định</strong>
+              </label>
+              <div style="display: flex; gap: 0.5rem;">
+                <input type="url" id="setting-webhook-url" class="form-control"
+                  placeholder="https://abc.trycloudflare.com" oninput="app.onTunnelUrlInput(this.value)">
+                <button type="button" class="btn btn-secondary" onclick="app.testTunnelConnection()"
+                  id="btn-test-tunnel">
+                  <span>⚡</span> Kiểm tra kết nối
+                </button>
+              </div>
+              <div class="form-help">
+                Lệnh chạy tunnel trên máy: <code>cloudflared tunnel --url http://127.0.0.1:8001</code>
+              </div>
+            </div>
+
+            <!-- Auto-generated full WebSub Callback URL -->
+            <div class="form-group">
+              <label class="form-label">URL Callback WebSub hoàn chỉnh (Google Hub sẽ gọi vào đây):</label>
+              <div style="display: flex; gap: 0.5rem; align-items: center;">
+                <input type="text" id="setting-callback-url-preview" class="form-control" readonly
+                  style="background: var(--bg-main); font-family: monospace; font-size: 0.85rem;"
+                  value="Chưa cấu hình URL Tunnel">
+                <button type="button" class="btn btn-secondary btn-sm" onclick="app.copyCallbackUrl()"
+                  title="Sao chép URL">
+                  <span>📋</span> Sao chép
+                </button>
+              </div>
+            </div>
+
+            <!-- Diagnostic Alert Box -->
+            <div id="tunnel-test-alert"
+              style="display: none; padding: 0.85rem; border-radius: 8px; font-size: 0.85rem; margin-top: 0.75rem;">
+            </div>
+
+            <!-- Channels WebSub Status & Bulk Resubscribe -->
+            <div
+              style="margin-top: 1.25rem; padding-top: 1rem; border-top: 1px solid var(--border); display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 0.75rem;">
+              <span style="font-size: 0.85rem; color: var(--text-muted);">
+                Tự động đăng ký lại WebSub cho tất cả kênh khi lưu URL mới.
+              </span>
+              <button type="button" class="btn btn-secondary btn-sm" onclick="app.resubscribeAllChannels()"
+                id="btn-resubscribe-all">
+                🔄 Đăng ký lại WebSub cho tất cả kênh
+              </button>
+            </div>
+          </div>
+
+          <!-- CARD 2: YOUTUBE DATA API V3 -->
+          <div class="card" style="margin-bottom: 1.5rem; border-left: 4px solid #ef4444;">
+            <div class="card-title">🔑 Cấu hình YouTube Data API v3 (Quét bù & Tra cứu kênh)</div>
+
+            <div class="info-callout" style="margin: 0.75rem 0;">
+              <strong>ℹ️ Vai trò của YouTube API Key:</strong>
+              API key dùng để tra cứu nhanh thông tin kênh khi thêm mới và quét bù (Backfill) khi hệ thống khởi động
+              hoặc khi WebSub tạm gián đoạn. API key được <strong>lưu trực tiếp và bền vững trong cơ sở dữ
+                liệu</strong>, không cần sửa file <code>.env</code>.
+            </div>
+
+            <div class="form-group">
+              <label class="form-label">YouTube Data API Key (v3)</label>
+              <div style="display: flex; gap: 0.5rem;">
+                <input type="password" id="setting-youtube-key" class="form-control"
+                  placeholder="Dán khóa API (ví dụ: AIzaSy...)">
+                <button type="button" class="btn btn-secondary btn-sm"
+                  onclick="app.toggleApiKeyVisibility('setting-youtube-key')">👁️ Hiện/Ẩn</button>
+              </div>
+              <div class="form-help" id="setting-youtube-key-help">Trạng thái: Đang kiểm tra...</div>
+            </div>
+          </div>
+
+          <!-- CARD 3: IN-APP AUTO UPDATER -->
+          <div class="card" style="margin-bottom: 1.5rem; border-left: 4px solid #10b981;">
+            <div class="card-title" style="display: flex; justify-content: space-between; align-items: center;">
+              <span>📦 Cập nhật phiên bản ứng dụng</span>
+              <span class="badge badge-success" id="badge-current-version">v1.0.0</span>
+            </div>
+
+            <p style="font-size: 0.85rem; color: var(--text-muted); margin: 0.5rem 0 1rem;">
+              Kiểm tra và cài đặt bản cập nhật mới nhất trực tiếp từ GitHub Releases của
+              <strong>nson496/reup-ytb</strong>.
+              Quá trình cập nhật tự động sao lưu dữ liệu, kiểm tra mã băm SHA-256 toàn vẹn và không ghi đè dữ liệu người
+              dùng hay file cấu hình.
+            </p>
+
+            <div style="display: flex; gap: 0.75rem; align-items: center;">
+              <button type="button" class="btn btn-secondary" onclick="app.checkAppUpdate()" id="btn-check-update">
+                🔍 Kiểm tra bản cập nhật
+              </button>
+              <span id="update-check-status" style="font-size: 0.85rem; color: var(--text-muted);">Chưa kiểm tra</span>
+            </div>
+
+            <!-- Update Info Container (Rendered dynamically) -->
+            <div id="update-info-box"
+              style="display: none; margin-top: 1rem; padding: 1rem; background: var(--bg-main); border: 1px solid var(--border); border-radius: 8px;">
+              <div style="display: flex; justify-content: space-between; align-items: flex-start;">
+                <div>
+                  <h4 style="font-size: 1rem; font-weight: 700; color: #1e293b;" id="update-release-title">Bản cập nhật
+                    v...</h4>
+                  <div style="font-size: 0.8rem; color: var(--text-muted); margin-top: 0.2rem;" id="update-meta-info">
+                    Kích thước: -- | Ngày phát hành: --</div>
+                </div>
+                <span class="badge badge-warning" id="update-avail-badge">Có bản mới</span>
+              </div>
+
+              <div
+                style="margin: 0.75rem 0; font-size: 0.835rem; max-height: 140px; overflow-y: auto; background: var(--bg-card); padding: 0.65rem; border-radius: 6px; border: 1px solid var(--border);"
+                id="update-release-notes">
+                <!-- Release notes -->
+              </div>
+
+              <div style="display: flex; justify-content: space-between; align-items: center; margin-top: 0.75rem;">
+                <div style="font-size: 0.75rem; color: var(--text-muted);">
+                  Mã SHA-256: <code id="update-sha256-preview" style="font-size: 0.75rem;">Chưa xác định</code>
+                </div>
+                <button type="button" class="btn btn-primary" onclick="app.applyAppUpdate()" id="btn-apply-update">
+                  ⚡ Tải & Cài đặt cập nhật ngay
+                </button>
+              </div>
+            </div>
+          </div>
+
+          <!-- CARD 4: RUNTIME & STORAGE -->
+          <div class="card" style="margin-bottom: 1.5rem;">
+            <div class="card-title">🛡️ Chế độ thử nghiệm & Lưu trữ Video</div>
+
+            <div class="form-group">
+              <label style="display: flex; align-items: center; gap: 0.5rem; cursor: pointer;">
+                <input type="checkbox" id="setting-dry-run" style="width: 18px; height: 18px;">
+                <span style="font-weight: 700; color: #1e293b;">Bật Chế độ Thử nghiệm (Dry-Run Mode)</span>
+              </label>
+              <div class="form-help">Khi bật, hệ thống vẫn tải và xử lý video bình thường nhưng sẽ mô phỏng bước đăng
+                TikTok an toàn mà không gửi thật.</div>
+            </div>
+
+            <div class="form-group">
+              <label class="form-label">Thư mục lưu trữ video</label>
+              <input type="text" id="setting-storage-dir" class="form-control" required>
+            </div>
+
+            <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 1rem;">
+              <div class="form-group">
+                <label class="form-label">Dung lượng tối đa (GB)</label>
+                <input type="number" id="setting-max-storage" class="form-control" step="1" min="5" required>
+              </div>
+              <div class="form-group">
+                <label class="form-label">Chính sách giữ/xóa file</label>
+                <select id="setting-retention-policy" class="form-control">
+                  <option value="delete_raw_keep_processed">Xóa file gốc sau khi xử lý (Khuyên dùng)</option>
+                  <option value="delete_all_after_post">Xóa toàn bộ file sau khi đăng TikTok</option>
+                  <option value="keep_all">Giữ lại tất cả các file</option>
+                </select>
+              </div>
+            </div>
+          </div>
+
+          <div style="text-align: right; margin-bottom: 2rem;">
+            <button type="submit" class="btn btn-primary" style="padding: 0.75rem 1.75rem; font-size: 0.95rem;">
+              💾 Lưu toàn bộ Cài đặt
+            </button>
+          </div>
+        </form>
+      </div>
+    </section>
+
+  </main>
+
+  <!-- Modal: Thêm kênh mới -->
+  <div id="modal-add-channel" class="modal-overlay">
+    <div class="modal-content" style="max-width: 600px;">
+      <div class="modal-header">
+        <h3 class="modal-title">Thêm kênh YouTube theo dõi 24/7</h3>
+        <button class="modal-close" onclick="app.closeModal('modal-add-channel')">&times;</button>
+      </div>
+
+      <!-- Resolve Step -->
+      <div class="form-group">
+        <label class="form-label">Đường dẫn kênh YouTube hoặc @handle</label>
+        <div style="display: flex; gap: 0.5rem;">
+          <input type="text" id="add-channel-url" class="form-control"
+            placeholder="https://youtube.com/@handle hoặc https://youtube.com/channel/UC..." required>
+          <button type="button" class="btn btn-secondary" onclick="app.resolveChannel()" id="btn-resolve-channel">Tra
+            cứu</button>
+        </div>
+        <div class="form-help">Hỗ trợ mọi định dạng: <code>/@handle</code>, <code>/channel/UC...</code>,
+          <code>/c/custom</code></div>
+      </div>
+
+      <!-- Preview Box -->
+      <div id="channel-preview-box" style="display:none; margin-bottom: 1.25rem;">
+        <div
+          style="display: flex; gap: 1rem; align-items: center; background: #f8fafc; border: 1px solid var(--border); border-radius: 8px; padding: 0.75rem;">
+          <img id="preview-avatar" src=""
+            style="width: 56px; height: 56px; border-radius: 50%; object-fit: cover; background: #e2e8f0;">
+          <div style="flex: 1;">
+            <div id="preview-title" style="font-weight: 700; font-size: 1rem;">Tên kênh</div>
+            <div id="preview-handle" style="font-size: 0.8rem; color: var(--text-muted);">@handle</div>
+            <div style="font-size: 0.75rem; color: #64748b; margin-top: 0.2rem;">
+              <span>Channel ID: <code id="preview-channel-id">UC...</code></span> |
+              <span>Uploads ID: <code id="preview-uploads-id">UU...</code></span>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Channel Settings Form -->
+      <div id="channel-options-box" style="display:none;">
+        <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 1rem;">
+          <div class="form-group">
+            <label class="form-label">Chu kỳ quét bù (phút)</label>
+            <select id="channel-interval" class="form-control">
+              <option value="900" selected>15 phút</option>
+              <option value="1800">30 phút</option>
+              <option value="3600">60 phút</option>
+            </select>
+          </div>
+          <div class="form-group">
+            <label class="form-label">Chế độ đăng TikTok</label>
+            <select id="channel-posting-mode" class="form-control">
+              <option value="draft" selected>Bản nháp / Hộp thư đến (Inbox Upload)</option>
+              <option value="direct">Đăng trực tiếp công khai (Direct Post)</option>
+            </select>
+          </div>
+        </div>
+
+        <div class="form-group">
+          <label class="form-label">Xử lý khung hình video</label>
+          <select id="channel-processing-mode" class="form-control" onchange="app.onProcessingModeChange()">
+            <option value="original" selected>Giữ nguyên định dạng gốc (nếu TikTok hỗ trợ)</option>
+            <option value="convert_9_16_blur">Chuyển sang 9:16 dọc - Thêm nền mờ (Không mất chi tiết)</option>
+            <option value="convert_9_16_crop">Chuyển sang 9:16 dọc - Cắt căn giữa (Crop center)</option>
+            <option value="clip">Cắt clip theo thời lượng</option>
+          </select>
+        </div>
+
+        <div class="form-group" style="background:#eff6ff;border:1px solid #bfdbfe;border-radius:8px;padding:.8rem;">
+          <label style="display:flex;align-items:flex-start;gap:.5rem;cursor:pointer;">
+            <input type="checkbox" id="channel-fast-path-enabled" checked
+              style="margin-top:3px;width:18px;height:18px;">
+            <span><strong>Ưu tiên FAST PATH</strong><br><span class="form-help">Tải MP4 có hình và tiếng trong một luồng
+                khi có thể; dùng nguyên file tương thích, không chạy FFmpeg nếu không cần.</span></span>
+          </label>
+        </div>
+
+        <div id="clip-time-settings" style="display:none; grid-template-columns: 1fr 1fr; gap: 1rem;"
+          class="form-group">
+          <div>
+            <label class="form-label">Thời điểm bắt đầu (giây)</label>
+            <input type="number" id="channel-clip-start" class="form-control" value="0" min="0" step="1">
+          </div>
+          <div>
+            <label class="form-label">Thời lượng clip (giây)</label>
+            <input type="number" id="channel-clip-duration" class="form-control" value="60" min="5" max="600" step="1">
+          </div>
+        </div>
+
+        <div class="form-group">
+          <label class="form-label">Mẫu Caption TikTok</label>
+          <input type="text" id="channel-caption-template" class="form-control" value="{title} #shorts #reels">
+          <div class="form-help">Hỗ trợ các biến: <code>{title}</code>, <code>{channel_title}</code>,
+            <code>{video_id}</code></div>
+        </div>
+
+        <div class="form-group">
+          <label class="form-label">GenLogin profile ID (nhiều profile, phân cách bằng dấu phẩy)</label>
+          <input type="text" id="channel-genlogin-profiles" class="form-control"
+            placeholder="Ví dụ: profile-id-1, profile-id-2">
+          <div class="form-help">Mỗi video chỉ tải và xử lý một lần rồi phân phối riêng đến từng profile. Hệ thống chỉ
+            đăng thật khi Dry-Run đã tắt.</div>
+        </div>
+
+        <!-- Mandatory Rights Confirmation -->
+        <div
+          style="background: #fffbeb; border: 1px solid #fef3c7; border-radius: 8px; padding: 0.85rem; margin-bottom: 1.25rem;">
+          <label style="display: flex; align-items: flex-start; gap: 0.6rem; cursor: pointer;">
+            <input type="checkbox" id="channel-rights-confirmed" style="margin-top: 3px; width: 18px; height: 18px;">
+            <span style="font-size: 0.85rem; color: #92400e; font-weight: 600;">
+              Tôi xác nhận rằng tôi sở hữu video hoặc có đầy đủ quyền sử dụng và phân phối nội dung của kênh YouTube
+              này. (Bắt buộc)
+            </span>
+          </label>
+        </div>
+
+        <div style="text-align: right;">
+          <button type="button" class="btn btn-primary" onclick="app.confirmAddChannel()" id="btn-save-channel">Lưu và
+            Bắt đầu theo dõi</button>
+        </div>
+      </div>
+
+    </div>
+  </div>
+
+  <!-- Modal: Chi tiết Video & Audit Logs -->
+  <div id="modal-video-detail" class="modal-overlay">
+    <div class="modal-content" style="max-width: 750px;">
+      <div class="modal-header">
+        <h3 class="modal-title">Chi tiết Video & Lịch sử xử lý</h3>
+        <button class="modal-close" onclick="app.closeModal('modal-video-detail')">&times;</button>
+      </div>
+
+      <div style="display: flex; gap: 1rem; align-items: flex-start; margin-bottom: 1rem;">
+        <img id="detail-thumb" src=""
+          style="width: 140px; height: 80px; object-fit: cover; border-radius: 6px; background: #000;">
+        <div style="flex: 1;">
+          <div id="detail-title" style="font-weight: 700; font-size: 1rem; margin-bottom: 0.25rem;">Tiêu đề video</div>
+          <div style="font-size: 0.8rem; color: var(--text-muted); display: flex; gap: 0.75rem;">
+            <span>ID: <code id="detail-video-id"></code></span>
+            <span>Kênh: <strong id="detail-channel-title"></strong></span>
+            <a id="detail-yt-link" href="#" target="_blank" style="color: var(--primary); text-decoration: none;">Xem
+              trên YouTube ↗</a>
+          </div>
+          <div style="margin-top: 0.5rem;" id="detail-status-container"></div>
+          <div id="detail-deliveries" style="margin-top:0.75rem;font-size:0.8rem;"></div>
+        </div>
+      </div>
+
+      <!-- Files and Media info -->
+      <div
+        style="background: #f8fafc; border: 1px solid var(--border); border-radius: 8px; padding: 0.85rem; font-size: 0.825rem; margin-bottom: 1rem;">
+        <div style="font-weight: 700; margin-bottom: 0.35rem; color: #334155;">Thông tin tập tin & Mã kiểm tra:</div>
+        <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 0.5rem;">
+          <div>File gốc: <span id="detail-raw-size">Chưa tải</span></div>
+          <div>File xử lý: <span id="detail-proc-size">Chưa xử lý</span></div>
+          <div>Độ phân giải: <span id="detail-res">--</span></div>
+          <div>Thời lượng: <span id="detail-duration">--</span></div>
+          <div style="grid-column: 1 / -1; word-break: break-all;">
+            SHA-256 Checksum: <code id="detail-sha256" style="font-size: 0.75rem;">--</code>
+          </div>
+        </div>
+      </div>
+
+      <!-- Action buttons -->
+      <div style="display: flex; gap: 0.5rem; justify-content: flex-end; margin-bottom: 1.25rem;">
+        <button class="btn btn-secondary btn-sm" onclick="app.actionRetryVideo()">Thử lại (Retry)</button>
+        <button class="btn btn-secondary btn-sm" onclick="app.actionSkipVideo()">Bỏ qua (Skip)</button>
+        <button class="btn btn-primary btn-sm" onclick="app.openManualPostModal()">Đăng thủ công lên TikTok</button>
+      </div>
+
+      <!-- Audit logs timeline -->
+      <div>
+        <h4 style="font-size: 0.9rem; font-weight: 700; color: #1e293b;">Nhật ký từng bước (Audit Logs):</h4>
+        <div class="timeline" id="detail-timeline">
+          <!-- Populated by JS -->
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal: Đăng thủ công -->
+  <div id="modal-manual-post" class="modal-overlay">
+    <div class="modal-content" style="max-width: 500px;">
+      <div class="modal-header">
+        <h3 class="modal-title">Đăng video thủ công lên TikTok</h3>
+        <button class="modal-close" onclick="app.closeModal('modal-manual-post')">&times;</button>
+      </div>
+      <div class="form-group">
+        <label class="form-label">Caption bài viết</label>
+        <textarea id="manual-post-caption" class="form-control" rows="3"></textarea>
+      </div>
+      <div style="text-align: right; margin-top: 1rem;">
+        <button class="btn btn-primary" onclick="app.submitManualPost()">Tiến hành đăng</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Toast notifications container -->
+  <div id="toast-container"></div>
+
+  <!-- App JS -->
+  <script src="/static/app.js"></script>
+</body>
+
+</html>

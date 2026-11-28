@@ -1,0 +1,63 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+env/
+build/
+develop-eggs/
+dist/
+downloads/
+eggs/
+.eggs/
+lib/
+lib64/
+parts/
+sdist/
+var/
+wheels/
+*.egg-info/
+.installed.cfg
+*.egg
+.pytest_cache/
+.coverage
+htmlcov/
+
+# Local Environment & Secrets
+.env
+*.pem
+*.key
+*.token
+
+# Local User Database & Storage
+data/app.db
+data/app.db-wal
+data/app.db-shm
+data/app.db-*
+data/storage/*
+!data/storage/.gitkeep
+data/backups/*
+!data/backups/.gitkeep
+data/updates/*
+!data/updates/.gitkeep
+
+# Archives and Large files
+Source_Reup.rar
+*.rar
+*.zip
+*.tar.gz
+*.7z
+*.mp4
+*.mkv
+*.webm
+
+# Logs
+*.log
+logs/
+
+# IDE / OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
