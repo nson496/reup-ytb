@@ -5,10 +5,12 @@ import logging
 from contextlib import asynccontextmanager
 from pathlib import Path
 
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
 from fastapi.staticfiles import StaticFiles
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.middleware.cors import CORSMiddleware
+from starlette.middleware.base import BaseHTTPMiddleware
+from urllib.parse import urlparse
 
 from backend.core.config import settings, load_persisted_settings
 from backend.core.security import hash_password
@@ -99,6 +101,46 @@ app = FastAPI(
     version=settings.APP_VERSION,
     lifespan=lifespan
 )
+
+# Host and Origin protection middleware: blocks external hostnames (e.g. *.trycloudflare.com)
+# mistakenly pointed to the management port 8000, and prevents untrusted cross-origin requests.
+class LocalHostAndOriginProtectionMiddleware(BaseHTTPMiddleware):
+    async def dispatch(self, request: Request, call_next):
+        host_header = request.headers.get("host", "")
+        host = host_header.split(":")[0].lower()
+        allowed_hosts = {"127.0.0.1", "localhost", "testserver"}
+
+        if host and host not in allowed_hosts:
+            logger.warning(
+                f"BLOCKED external host access attempt on management port: Host='{host_header}', "
+                f"Path='{request.url.path}', Client='{request.client.host if request.client else 'unknown'}'"
+            )
+            return JSONResponse(
+                status_code=403,
+                content={
+                    "detail": "Truy cập bị từ chối: Cổng quản trị 8000 chỉ cho phép truy cập cục bộ từ localhost/127.0.0.1. "
+                              "Nếu bạn đang sử dụng Cloudflare Tunnel, tuyệt đối không được trỏ tunnel vào cổng 8000! "
+                              "Hãy trỏ tunnel vào cổng WebSub 8001: cloudflared tunnel --url http://127.0.0.1:8001"
+                }
+            )
+
+        origin = request.headers.get("origin")
+        if origin:
+            try:
+                parsed_origin = urlparse(origin)
+                origin_host = parsed_origin.hostname.lower() if parsed_origin.hostname else ""
+                if origin_host not in allowed_hosts:
+                    logger.warning(f"BLOCKED untrusted Origin '{origin}' on management port.")
+                    return JSONResponse(
+                        status_code=403,
+                        content={"detail": f"Truy cập bị từ chối: Origin '{origin}' không được tin cậy."}
+                    )
+            except Exception:
+                return JSONResponse(status_code=403, content={"detail": "Origin header không hợp lệ."})
+
+        return await call_next(request)
+
+app.add_middleware(LocalHostAndOriginProtectionMiddleware)
 
 # CORS setup: Strictly limited to localhost for local-first security
 app.add_middleware(

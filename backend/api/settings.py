@@ -185,34 +185,50 @@ async def test_tunnel_connection(
             if resp.status_code == 200:
                 try:
                     data = resp.json()
-                    # Verify it hit the isolated WebSub receiver on port 8001
-                    if data.get("service") == "websub_receiver":
-                        return TunnelTestOut(
-                            success=True,
-                            message="Kết nối thành công tuyệt đối! Cổng WebSub (8001) đang hoạt động và có thể nhận thông báo từ Google Hub qua Cloudflare Tunnel.",
-                            target_url=clean_url,
-                            callback_url=callback_url,
-                            is_safe_port=True,
-                            details=data
-                        )
-                    else:
-                        # Warning: tunnel was pointed to port 8000 instead of 8001
-                        return TunnelTestOut(
-                            success=False,
-                            message="CẢNH BÁO BẢO MẬT: Tunnel đang trỏ nhầm vào cổng quản trị 8000 thay vì cổng WebSub 8001! Hãy chạy lại lệnh: cloudflared tunnel --url http://127.0.0.1:8001",
-                            target_url=clean_url,
-                            callback_url=callback_url,
-                            is_safe_port=False,
-                            details=data
-                        )
                 except Exception:
                     return TunnelTestOut(
-                        success=True,
-                        message="URL phản hồi HTTP 200 từ Internet.",
+                        success=False,
+                        message="LỖI BẢO MẬT: Máy chủ phản hồi HTTP 200 nhưng nội dung không phải JSON từ WebSub Receiver. Không an toàn để sử dụng.",
                         target_url=clean_url,
                         callback_url=callback_url,
-                        is_safe_port=True
+                        is_safe_port=False
                     )
+
+                if data.get("service") == "websub_receiver":
+                    return TunnelTestOut(
+                        success=True,
+                        message="Kết nối thành công tuyệt đối! Cổng WebSub (8001) đang hoạt động và có thể nhận thông báo từ Google Hub qua Cloudflare Tunnel.",
+                        target_url=clean_url,
+                        callback_url=callback_url,
+                        is_safe_port=True,
+                        details=data
+                    )
+                elif data.get("service") == "management_api":
+                    return TunnelTestOut(
+                        success=False,
+                        message="CẢNH BÁO BẢO MẬT NGHIÊM TRỌNG: Tunnel đang trỏ nhầm vào cổng quản trị 8000 thay vì cổng WebSub 8001! Hãy chạy lại lệnh: cloudflared tunnel --url http://127.0.0.1:8001",
+                        target_url=clean_url,
+                        callback_url=callback_url,
+                        is_safe_port=False,
+                        details=data
+                    )
+                else:
+                    return TunnelTestOut(
+                        success=False,
+                        message=f"Dịch vụ không hợp lệ ('{data.get('service')}'). Yêu cầu cổng WebSub trả về service=websub_receiver.",
+                        target_url=clean_url,
+                        callback_url=callback_url,
+                        is_safe_port=False,
+                        details=data
+                    )
+            elif resp.status_code == 403:
+                return TunnelTestOut(
+                    success=False,
+                    message="CẢNH BÁO BẢO MẬT: Cổng quản trị 8000 đã chặn truy cập từ Tunnel (HTTP 403). Bạn đang trỏ Tunnel nhầm vào cổng quản trị 8000 thay vì cổng WebSub 8001! Hãy sửa lại lệnh tunnel: cloudflared tunnel --url http://127.0.0.1:8001",
+                    target_url=clean_url,
+                    callback_url=callback_url,
+                    is_safe_port=False
+                )
             else:
                 return TunnelTestOut(
                     success=False,
@@ -268,5 +284,5 @@ async def apply_update(
     req: UpdateApplyRequest,
     current_user: User = Depends(get_current_user)
 ):
-    result = await AppUpdater.download_and_stage_update(req.download_url, req.expected_sha256)
+    result = await AppUpdater.download_and_stage_update(target_version=req.target_version)
     return result

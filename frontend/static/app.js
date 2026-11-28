@@ -869,8 +869,7 @@ class App {
       const res = await this.fetchWithAuth("/api/settings/apply-update", {
         method: "POST",
         body: JSON.stringify({
-          download_url: this.latestUpdateInfo.download_url,
-          expected_sha256: this.latestUpdateInfo.sha256
+          target_version: this.latestUpdateInfo ? this.latestUpdateInfo.latest_version : null
         })
       });
 

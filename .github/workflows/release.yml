@@ -49,8 +49,8 @@ jobs:
           
           Write-Host "Building standalone Windows package for version: $CleanVer"
           
-          # Run portable packaging script
-          & .\tools\build_portable_release.ps1 -Version $CleanVer
+          # Run portable packaging script with embedded Python runtime & dependencies
+          & .\tools\build_portable_release.ps1 -Version $CleanVer -IncludeRuntime
           
           $ZipName = "reup-ytb-windows-v$CleanVer.zip"
           echo "PACKAGE_ZIP=dist/$ZipName" >> $env:GITHUB_ENV

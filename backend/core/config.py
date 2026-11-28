@@ -10,7 +10,7 @@ if ENV_PATH.exists():
 
 class Settings:
     APP_NAME: str = "YouTube to TikTok 24/7 Monitor & Publisher"
-    APP_VERSION: str = "1.0.0"
+    APP_VERSION: str = "1.0.1"
     ENV: str = os.getenv("ENV", "production")
     DEBUG: bool = os.getenv("DEBUG", "false").lower() == "true"
     
@@ -19,8 +19,8 @@ class Settings:
     HOST: str = os.getenv("HOST", "127.0.0.1")
     PORT: int = int(os.getenv("PORT", "8000"))
     
-    # WebSub callback server binds to 0.0.0.0:8001 for Cloudflare Tunnel
-    WEBSUB_HOST: str = os.getenv("WEBSUB_HOST", "0.0.0.0")
+    # WebSub callback server binds to 127.0.0.1:8001 by default for Cloudflare Tunnel
+    WEBSUB_HOST: str = os.getenv("WEBSUB_HOST", "127.0.0.1")
     WEBSUB_PORT: int = int(os.getenv("WEBSUB_PORT", "8001"))
     
     # GitHub Repository for In-App Updates

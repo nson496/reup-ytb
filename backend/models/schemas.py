@@ -209,7 +209,8 @@ class UpdateCheckOut(BaseModel):
     message: str
 
 class UpdateApplyRequest(BaseModel):
-    download_url: str
+    target_version: Optional[str] = None
+    download_url: Optional[str] = None
     expected_sha256: Optional[str] = None
 
 # System Status schemas
