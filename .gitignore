@@ -42,7 +42,10 @@ data/backups/*
 data/updates/*
 !data/updates/.gitkeep
 
-# Archives and Large files
+# Scratch and temporary scripts
+scratch/
+tmp/
+*.tmp
 Source_Reup.rar
 *.rar
 *.zip
