@@ -76,21 +76,18 @@ class StorageManager:
     def apply_retention(cls, video, event: str):
         """
         Applies retention policy based on pipeline event:
-        - event == 'processed': delete raw video if policy is delete_raw_keep_processed
-        - event == 'posted': delete raw & processed if policy is delete_all_after_post
+        - event == 'processed': retain both files until publication is confirmed
+        - event == 'posted': apply the configured deletion policy after verified publication
         """
         policy = settings.RETENTION_POLICY
 
         try:
-            if event == "processed":
-                if policy in ["delete_raw_keep_processed", "delete_all_after_post"]:
-                    if (video.raw_file_path and video.raw_file_path != video.processed_file_path
-                            and os.path.exists(video.raw_file_path)):
-                        os.remove(video.raw_file_path)
-                        logger.info(f"Deleted raw file {video.raw_file_path} according to policy '{policy}'")
+            if event == "posted":
+                if policy == "delete_raw_keep_processed":
+                    raw_path = video.raw_file_path
+                    if raw_path and raw_path != video.processed_file_path and os.path.exists(raw_path):
+                        os.remove(raw_path)
                         video.raw_file_path = None
-
-            elif event == "posted":
                 if policy == "delete_all_after_post":
                     raw_path = video.raw_file_path
                     processed_path = video.processed_file_path

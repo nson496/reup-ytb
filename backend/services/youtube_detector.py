@@ -9,7 +9,8 @@ from sqlalchemy.orm import Session
 from sqlalchemy.exc import IntegrityError
 
 from backend.core.config import settings
-from backend.models.database_models import Channel, Video, VideoLog
+from backend.models.database_models import (Channel, Video, VideoLog, ChannelProfileLink,
+    GenLoginProfile, VideoDelivery)
 from backend.services.quota_governor import QuotaGovernor
 
 logger = logging.getLogger(__name__)
@@ -62,6 +63,11 @@ class YouTubeDetector:
                     existing.title = title
                 if description and existing.description != description:
                     existing.description = description
+                from backend.services.queue_worker import QueueWorker
+                caption = QueueWorker.generate_caption(existing, channel)
+                for delivery in db.query(VideoDelivery).filter_by(video_id=existing.id).all():
+                    if delivery.status in {"pending", "retry"} and not delivery.publish_intent_at:
+                        delivery.caption = caption
                 db.commit()
             
             # Record duplicate ping log for diagnostic visibility
@@ -70,6 +76,9 @@ class YouTubeDetector:
                 step="detected",
                 status="info",
                 message=f"Tín hiệu lặp lại từ nguồn '{source}' cho video đã có trong hệ thống (Trạng thái hiện tại: {existing.status}). Bỏ qua để không đăng trùng.",
+                details_json=json.dumps({"source": source, "youtube_video_id": video_id,
+                    "old_status": existing.status, "new_status": existing.status,
+                    "duplicate_notification": True}),
                 created_at=now
             )
             db.add(log)
@@ -111,6 +120,50 @@ class YouTubeDetector:
         try:
             db.add(new_video)
             channel.last_detected_at = now
+            db.flush()
+            if channel.rights_confirmed:
+                from backend.services.queue_worker import QueueWorker, _caption_for, CAPTION_MAX_UTF16_UNITS
+                links = db.query(ChannelProfileLink).join(GenLoginProfile).filter(
+                    ChannelProfileLink.channel_id == channel.id,
+                    GenLoginProfile.is_active.is_(True)).all()
+                for link in links:
+                    profile = db.query(GenLoginProfile).filter_by(id=link.profile_id).first()
+                    caption, original_units, final_units, reason = _caption_for(new_video, channel)
+                    delivery = VideoDelivery(video_id=new_video.id, profile_id=link.profile_id,
+                        status="pending", caption=caption, max_attempts=3)
+                    db.add(delivery)
+                    db.flush()
+                    db.add(VideoLog(video_id=new_video.id, step="caption",
+                        status="warning" if reason else "info",
+                        message=(f"Caption đã chuẩn bị cho GenLogin profile {profile.profile_id if profile else link.profile_id}. "
+                                 f"{reason or 'Giữ nguyên tiêu đề theo mẫu cấu hình.'}"),
+                        details_json=json.dumps({"youtube_video_id": video_id,
+                            "profile_id": profile.profile_id if profile else link.profile_id,
+                            "profile_label": profile.label if profile else None,
+                            "profile_db_id": link.profile_id, "job_id": delivery.id,
+                            "old_status": None, "new_status": "pending", "attempt_count": 0,
+                            "caption_original_utf16_units": original_units,
+                            "caption_final_utf16_units": final_units,
+                            "limit_utf16_units": CAPTION_MAX_UTF16_UNITS,
+                            "reason": reason}, ensure_ascii=False), created_at=now))
+            jobs = []
+            for delivery in db.query(VideoDelivery).filter_by(video_id=new_video.id).all():
+                profile = db.query(GenLoginProfile).filter_by(id=delivery.profile_id).first()
+                jobs.append({"job_id": delivery.id,
+                    "profile_id": profile.profile_id if profile else delivery.profile_id,
+                    "profile_label": profile.label if profile else None,
+                    "profile_db_id": delivery.profile_id, "new_status": delivery.status})
+            db.add(VideoLog(
+                video_id=new_video.id,
+                step="detected",
+                status="success" if channel.rights_confirmed else "warning",
+                message=(f"WebSub nhận video mới lúc {now.isoformat()}." if source == "websub" and channel.rights_confirmed
+                         else f"Phát hiện video mới thành công qua nguồn: {source}." if channel.rights_confirmed
+                         else f"Phát hiện video mới qua {source}. Tạm dừng vì chưa xác nhận quyền sử dụng và phân phối."),
+                details_json=json.dumps({"source": source, "youtube_video_id": video_id,
+                    "detected_at": now.isoformat(), "published_at": published_at.isoformat() if published_at else None,
+                    "old_status": None, "new_status": initial_status, "jobs": jobs}),
+                created_at=now))
             db.commit()
             db.refresh(new_video)
         except IntegrityError:
@@ -120,24 +173,6 @@ class YouTubeDetector:
                 Video.channel_id == channel.id,
                 Video.youtube_video_id == video_id
             ).first()
-
-        # Add initial log entry
-        status_msg = (
-            (f"WebSub nhận video mới lúc {now.isoformat()}." if source == "websub" else f"Phát hiện video mới thành công qua nguồn: {source}.")
-            if channel.rights_confirmed 
-            else f"Phát hiện video mới qua {source}. Tạm dừng vì người dùng chưa xác nhận quyền sở hữu nội dung kênh."
-        )
-        log = VideoLog(
-            video_id=new_video.id,
-            step="detected",
-            status="success" if channel.rights_confirmed else "warning",
-            message=status_msg,
-            details_json=json.dumps({"source": source, "detected_at": now.isoformat(),
-                "published_at": published_at.isoformat() if published_at else None}),
-            created_at=now
-        )
-        db.add(log)
-        db.commit()
 
         logger.info(f"[{channel.title}] Detected new video: {title} ({video_id}) via {source} -> status: {initial_status}")
         if initial_status == "queued":

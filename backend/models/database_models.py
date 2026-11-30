@@ -117,6 +117,10 @@ class Video(Base):
     worker_started_at = Column(DateTime(timezone=True), nullable=True)
     yt_dlp_started_at = Column(DateTime(timezone=True), nullable=True)
     yt_dlp_finished_at = Column(DateTime(timezone=True), nullable=True)
+
+    # Database-backed lease prevents two app processes from claiming this video.
+    worker_claim_token = Column(String(36), nullable=True, index=True)
+    worker_lease_expires_at = Column(DateTime(timezone=True), nullable=True, index=True)
     
     # TikTok post details
     tiktok_publish_id = Column(String(100), nullable=True)
@@ -184,10 +188,21 @@ class VideoDelivery(Base):
     id = Column(Integer, primary_key=True)
     video_id = Column(Integer, ForeignKey("videos.id", ondelete="CASCADE"), nullable=False)
     profile_id = Column(Integer, ForeignKey("genlogin_profiles.id", ondelete="CASCADE"), nullable=False)
-    status = Column(String(30), default="pending", nullable=False, index=True)
+    # pending -> preparing_profile -> uploading -> file_selected ->
+    # tiktok_processing -> ready_to_publish -> publish_clicking ->
+    # sent_pending_verification -> published / manual_review / failed / skipped
+    status = Column(String(40), default="pending", nullable=False, index=True)
     caption = Column(Text, nullable=True)
     error = Column(Text, nullable=True)
+    attempt_id = Column(String(36), nullable=True, index=True)
+    attempt_count = Column(Integer, default=0, nullable=False)
+    max_attempts = Column(Integer, default=3, nullable=False)
+    attempt_started_at = Column(DateTime(timezone=True), nullable=True)
+    attempt_lease_expires_at = Column(DateTime(timezone=True), nullable=True)
+    profile_prepared_at = Column(DateTime(timezone=True), nullable=True)
     post_clicked_at = Column(DateTime(timezone=True), nullable=True)
+    # Persist before invoking the external click; a timeout after this point is ambiguous.
+    publish_intent_at = Column(DateTime(timezone=True), nullable=True)
     file_injected_at = Column(DateTime(timezone=True), nullable=True)
     post_ready_at = Column(DateTime(timezone=True), nullable=True)
     confirmed_at = Column(DateTime(timezone=True), nullable=True)

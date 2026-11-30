@@ -3,6 +3,7 @@ import json
 import hashlib
 import logging
 import subprocess
+from fractions import Fraction
 from datetime import datetime, timezone, timedelta
 from pathlib import Path
 from typing import Dict, Any, Tuple, Optional
@@ -95,6 +96,28 @@ class VideoDownloader:
 
         target_file = cls.get_raw_filepath(channel.channel_id, video.youtube_video_id)
         os.makedirs(os.path.dirname(target_file), exist_ok=True)
+        existing_candidate = video.raw_file_path if video.raw_file_path and os.path.isfile(video.raw_file_path) else target_file
+        if os.path.isfile(existing_candidate) and not os.path.exists(existing_candidate + ".part") and os.path.getsize(existing_candidate) > 1024:
+            # A previous worker may have finished the file just before it
+            # stopped. Reuse complete file directly without calling FFmpeg/ffprobe.
+            old_status = video.status
+            video.raw_file_path = existing_candidate
+            video.raw_file_size = os.path.getsize(existing_candidate)
+            video.status = "downloaded"
+            video.error_message = None
+            db.add(VideoLog(video_id=video.id, step="download", status="success",
+                message="Đã kiểm tra lại và dùng file tải hoàn chỉnh còn trên máy; không tải đè file hiện có (không dùng FFmpeg).",
+                details_json=json.dumps({"youtube_video_id": video.youtube_video_id,
+                    "old_status": old_status, "new_status": "downloaded",
+                    "file_path": existing_candidate, "size_bytes": video.raw_file_size,
+                    "reused_existing_file": True}), created_at=datetime.now(timezone.utc)))
+            db.commit()
+            return True, "Dùng lại file tải hợp lệ đã có"
+        if os.path.exists(target_file):
+            # Preserve any unprobeable prior file and put this download attempt
+            # at a fresh path so yt-dlp never overwrites the existing bytes.
+            retry_stamp = datetime.now(timezone.utc).strftime("%Y%m%d%H%M%S%f")
+            target_file = str(Path(target_file).with_name(f"{Path(target_file).stem}_retry_{retry_stamp}.mp4"))
         for stale_path in (target_file, target_file + ".part", target_file + ".info.json",
                            target_file.rsplit(".", 1)[0] + ".info.json"):
             try:
@@ -104,29 +127,25 @@ class VideoDownloader:
                 pass
         
         # Build safe subprocess args
-        # Prefer a single-file MP4 with H.264/AAC to avoid a second stream/merge.
-        # Keep the merge expression as a fallback for uploads without a combined MP4.
-        fast_format = (
-            "best[ext=mp4][height>=720][vcodec^=avc1][acodec^=mp4a]/"
-            "best[ext=mp4][vcodec^=avc1][acodec^=mp4a]/"
-            "best[ext=mp4][height>=720]/best[ext=mp4]/"
-            "bestvideo[ext=mp4][height>=720]+bestaudio[ext=m4a]/"
-            "bestvideo[ext=mp4]+bestaudio[ext=m4a]/bestvideo+bestaudio/best"
+        # Prioritize formats containing both video and audio in a single stream/file
+        # so no stream merging or FFmpeg postprocessing is needed.
+        direct_format = (
+            "best[vcodec!=none][acodec!=none][ext=mp4]/"
+            "best[vcodec!=none][acodec!=none]/"
+            "b[ext=mp4]/b"
         )
-        standard_format = "bestvideo+bestaudio/best"
         cmd = [
             settings.PYTHON_EXE, "-m", "yt_dlp",
             "--no-playlist",
             "--no-progress",
-            "-f", fast_format if channel.fast_path_enabled else standard_format,
-            "--merge-output-format", "mp4",
+            "-f", direct_format,
             "--output", target_file,
             "--force-overwrites",
             "--write-info-json",
             video.youtube_url
         ]
 
-        logger.info(f"Running yt-dlp for video {video.youtube_video_id} (FAST_PATH={channel.fast_path_enabled})")
+        logger.info(f"Running yt-dlp for video {video.youtube_video_id} (direct single file, no FFmpeg)")
 
         try:
             result = subprocess.run(
@@ -183,9 +202,9 @@ class VideoDownloader:
                 video.width = width
                 video.height = height
                 video.fps = fps
-                if metadata_title:
-                    video.title = str(metadata_title)[:500]
-                if metadata_description:
+                if metadata_title and (not video.title or not video.title.strip()):
+                    video.title = str(metadata_title)
+                if metadata_description and not video.description:
                     video.description = str(metadata_description)
                 video.status = "downloaded"
                 video.error_message = None
@@ -194,7 +213,7 @@ class VideoDownloader:
                     video_id=video.id,
                     step="download",
                     status="success",
-                    message=f"yt-dlp hoàn tất sau {elapsed:.1f}s; tải xong {round(file_size / (1024*1024), 2)} MB.",
+                    message=f"yt-dlp hoàn tất sau {elapsed:.1f}s; tải xong {round(file_size / (1024*1024), 2)} MB file gốc (không dùng FFmpeg).",
                     details_json=json.dumps({
                         "yt_dlp_finished_at": finish_at.isoformat(),
                         "elapsed_seconds": round(elapsed, 3),
@@ -218,6 +237,24 @@ class VideoDownloader:
                             os.remove(partial_path)
                     except OSError:
                         pass
+                
+                # If cannot download direct combined file without FFmpeg, fail with clear error
+                if ("requested format" in err.lower() or "no formats" in err.lower() or "ffmpeg" in err.lower()) and not any(
+                    k in err.lower() for k in ("video is processing", "still being processed", "format is not ready")
+                ):
+                    fail_msg = f"Không thể tải video thành một file dùng trực tiếp có cả hình và tiếng mà không dùng FFmpeg: {err[:200]}"
+                    video.status = "failed"
+                    video.error_message = fail_msg
+                    db.add(VideoLog(
+                        video_id=video.id,
+                        step="download",
+                        status="error",
+                        message=fail_msg,
+                        details_json=json.dumps({"yt_dlp_finished_at": finish_at.isoformat(), "elapsed_seconds": round(elapsed, 3)}),
+                        created_at=datetime.now(timezone.utc)
+                    ))
+                    db.commit()
+                    return False, fail_msg
                 
                 # Check if video is newly published and format is not ready yet
                 is_transient = any(phrase in err.lower() for phrase in [

@@ -1,8 +1,7 @@
 FROM python:3.12-slim
 
-# Cài đặt FFmpeg và các công cụ hệ thống cần thiết
+# Cài đặt các công cụ hệ thống cần thiết (không cần FFmpeg)
 RUN apt-get update && apt-get install -y --no-install-recommends \
-    ffmpeg \
     curl \
     ca-certificates \
     && rm -rf /var/lib/apt/lists/*

@@ -3,7 +3,7 @@
 # YouTube to TikTok 24/7 Monitor & Publisher
 # ==============================================================================
 param(
-    [string]$Version = "1.0.1",
+    [string]$Version = "1.0.2",
     [switch]$IncludeRuntime = $true
 )
 
@@ -102,29 +102,8 @@ if ($IncludeRuntime) {
     Write-Host "      Verifying bundled Python dependencies..." -ForegroundColor DarkGray
     & $EmbedPythonExe -c "import uvicorn, fastapi, sqlalchemy, yt_dlp, apscheduler, jwt, httpx, playwright, tzdata; print('      [PASS] Bundled Python environment verified!')"
 
-    # Bundle FFmpeg and FFprobe
-    Write-Host "      Bundling FFmpeg and FFprobe into bin/..." -ForegroundColor DarkGray
-    $BinTargetDir = Join-Path $StageDir "bin"
-    New-Item -ItemType Directory -Force -Path $BinTargetDir | Out-Null
-
-    $WinGetFFmpeg = "C:\Users\X1 Gen 10\AppData\Local\Microsoft\WinGet\Packages\Gyan.FFmpeg.Essentials_Microsoft.Winget.Source_8wekyb3d8bbwe\ffmpeg-9.0.1-essentials_build\bin"
-    if (Test-Path (Join-Path $WinGetFFmpeg "ffmpeg.exe")) {
-        Copy-Item (Join-Path $WinGetFFmpeg "ffmpeg.exe") (Join-Path $BinTargetDir "ffmpeg.exe")
-        Copy-Item (Join-Path $WinGetFFmpeg "ffprobe.exe") (Join-Path $BinTargetDir "ffprobe.exe")
-    }
-    elseif (Get-Command "ffmpeg" -ErrorAction SilentlyContinue) {
-        $ffExe = (Get-Command "ffmpeg").Source
-        $fpExe = (Get-Command "ffprobe" -ErrorAction SilentlyContinue).Source
-        Copy-Item $ffExe (Join-Path $BinTargetDir "ffmpeg.exe")
-        if ($fpExe) { Copy-Item $fpExe (Join-Path $BinTargetDir "ffprobe.exe") }
-    }
-
-    if (Test-Path (Join-Path $BinTargetDir "ffmpeg.exe")) {
-        Write-Host "      [PASS] Bundled FFmpeg into bin/ffmpeg.exe" -ForegroundColor Green
-    }
-    else {
-        Write-Host "      [WARN] FFmpeg binary not found to bundle into bin/" -ForegroundColor Yellow
-    }
+    # Bundle FFmpeg: removed in v1.0.2 as the pipeline downloads raw video without FFmpeg
+    Write-Host "      [INFO] FFmpeg not needed in v1.0.2 (raw download & direct upload)." -ForegroundColor Cyan
 }
 else {
     Write-Host "[3/5] Skipping embedded runtime (-IncludeRuntime:$false)..." -ForegroundColor Yellow

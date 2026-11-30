@@ -19,7 +19,7 @@
         <div class="brand-icon">▶</div>
         <div class="brand-text">
           <span class="brand-title">YT ➔ TikTok 24/7</span>
-          <span class="brand-version" id="header-version">v1.0.0</span>
+          <span class="brand-version" id="header-version">v1.0.2</span>
         </div>
       </div>
 
@@ -197,7 +197,7 @@
             <span>Đã dùng: <strong id="storage-used-gb">0 GB</strong> / <span id="storage-max-gb">50 GB</span></span>
             <span>Ổ đĩa còn trống: <strong id="storage-free-gb">0 GB</strong></span>
           </div>
-          <div class="card-subtitle" id="storage-policy-desc">Chính sách: Xóa file gốc sau khi xử lý</div>
+          <div class="card-subtitle" id="storage-policy-desc">Chính sách được áp dụng sau khi TikTok xác minh bài đã đăng</div>
         </div>
 
         <!-- Card: YouTube Quota -->
@@ -477,7 +477,7 @@
           <div class="card" style="margin-bottom: 1.5rem; border-left: 4px solid #10b981;">
             <div class="card-title" style="display: flex; justify-content: space-between; align-items: center;">
               <span>📦 Cập nhật phiên bản ứng dụng</span>
-              <span class="badge badge-success" id="badge-current-version">v1.0.0</span>
+              <span class="badge badge-success" id="badge-current-version">v1.0.2</span>
             </div>
 
             <p style="font-size: 0.85rem; color: var(--text-muted); margin: 0.5rem 0 1rem;">
@@ -550,8 +550,8 @@
               <div class="form-group">
                 <label class="form-label">Chính sách giữ/xóa file</label>
                 <select id="setting-retention-policy" class="form-control">
-                  <option value="delete_raw_keep_processed">Xóa file gốc sau khi xử lý (Khuyên dùng)</option>
-                  <option value="delete_all_after_post">Xóa toàn bộ file sau khi đăng TikTok</option>
+                  <option value="delete_raw_keep_processed">Sau khi xác minh đăng: xóa file gốc, giữ file gửi TikTok</option>
+                  <option value="delete_all_after_post">Sau khi xác minh đăng: xóa tất cả file</option>
                   <option value="keep_all">Giữ lại tất cả các file</option>
                 </select>
               </div>
@@ -627,42 +627,17 @@
           </div>
         </div>
 
-        <div class="form-group">
-          <label class="form-label">Xử lý khung hình video</label>
-          <select id="channel-processing-mode" class="form-control" onchange="app.onProcessingModeChange()">
-            <option value="original" selected>Giữ nguyên định dạng gốc (nếu TikTok hỗ trợ)</option>
-            <option value="convert_9_16_blur">Chuyển sang 9:16 dọc - Thêm nền mờ (Không mất chi tiết)</option>
-            <option value="convert_9_16_crop">Chuyển sang 9:16 dọc - Cắt căn giữa (Crop center)</option>
-            <option value="clip">Cắt clip theo thời lượng</option>
-          </select>
-        </div>
-
         <div class="form-group" style="background:#eff6ff;border:1px solid #bfdbfe;border-radius:8px;padding:.8rem;">
-          <label style="display:flex;align-items:flex-start;gap:.5rem;cursor:pointer;">
-            <input type="checkbox" id="channel-fast-path-enabled" checked
-              style="margin-top:3px;width:18px;height:18px;">
-            <span><strong>Ưu tiên FAST PATH</strong><br><span class="form-help">Tải MP4 có hình và tiếng trong một luồng
-                khi có thể; dùng nguyên file tương thích, không chạy FFmpeg nếu không cần.</span></span>
-          </label>
-        </div>
-
-        <div id="clip-time-settings" style="display:none; grid-template-columns: 1fr 1fr; gap: 1rem;"
-          class="form-group">
-          <div>
-            <label class="form-label">Thời điểm bắt đầu (giây)</label>
-            <input type="number" id="channel-clip-start" class="form-control" value="0" min="0" step="1">
-          </div>
-          <div>
-            <label class="form-label">Thời lượng clip (giây)</label>
-            <input type="number" id="channel-clip-duration" class="form-control" value="60" min="5" max="600" step="1">
+          <div style="font-size: 0.85rem; color: #1e3a8a;">
+            <strong>ℹ️ Tải trực tiếp không dùng FFmpeg:</strong> Hệ thống tải file gốc có đầy đủ âm thanh & hình ảnh trực tiếp từ YouTube và đăng nguyên bản lên TikTok, không chuyển mã hoặc can thiệp làm suy giảm chất lượng video.
           </div>
         </div>
 
         <div class="form-group">
-          <label class="form-label">Mẫu Caption TikTok</label>
-          <input type="text" id="channel-caption-template" class="form-control" value="{title} #shorts #reels">
-          <div class="form-help">Hỗ trợ các biến: <code>{title}</code>, <code>{channel_title}</code>,
-            <code>{video_id}</code></div>
+          <label class="form-label">Caption TikTok</label>
+          <div class="form-help" style="margin-top: 0; color: #1e293b; font-weight: 500;">
+            Caption tự động lấy chính xác 100% tiêu đề video YouTube (giữ nguyên chữ hoa/thường, tiếng Việt, emoji, dấu câu). Không thêm hashtag hay cắt ngắn.
+          </div>
         </div>
 
         <div class="form-group">

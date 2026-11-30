@@ -87,8 +87,7 @@ def test_full_pipeline_dry_run(test_db, tmp_path, monkeypatch):
             return True, "Process ok"
 
         monkeypatch.setattr("backend.services.queue_worker.VideoDownloader.download", mock_download)
-        monkeypatch.setattr("backend.services.queue_worker.VideoProcessor.process_video", mock_process)
-        monkeypatch.setattr("backend.services.queue_worker.VideoProcessor.probe_short_format", lambda *_: True)
+        # In v1.0.2 FFmpeg is removed; single video transitions downloaded -> ready directly
 
         # 5. Run queue worker on this single video passing test_db directly
         worker = QueueWorker()
@@ -99,17 +98,15 @@ def test_full_pipeline_dry_run(test_db, tmp_path, monkeypatch):
         assert video.status == "dry_run"
         assert test_db.query(VideoDelivery).filter_by(video_id=video.id, status="dry_run").count() == 1
 
-        # Verify caption generation
+        # Verify caption generation (in v1.0.2 exact YouTube title is preserved, no hashtags)
         expected_caption = worker.generate_caption(video, channel)
-        assert "Test E2E Video Title" in expected_caption
-        assert "#testshorts" in expected_caption
+        assert expected_caption == "Test E2E Video Title"
 
-        # Dry-Run records discovery and processing but makes no upload attempt.
+        # Dry-Run records discovery, download, and distribution.
         logs = test_db.query(VideoLog).filter(VideoLog.video_id == video.id).order_by(VideoLog.created_at.asc()).all()
         steps = [l.step for l in logs]
         assert "detected" in steps
         assert "download" in steps
-        assert "process" in steps
-        assert "upload" not in steps
+        assert any(l.status == "dry_run" or "dry_run" in (l.details_json or "") or "dry-run" in l.message.lower() for l in logs)
 
     asyncio.run(_run())

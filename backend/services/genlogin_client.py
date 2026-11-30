@@ -1,5 +1,8 @@
 """GenLogin Local API adapter. Reads the installed API schema before selecting routes."""
+import asyncio
 import logging
+import re
+import time
 from urllib.parse import quote, urlparse, urlunsplit
 
 import httpx
@@ -7,6 +10,8 @@ import httpx
 from backend.core.config import settings
 
 logger = logging.getLogger(__name__)
+_MONOTONIC = time.monotonic
+_ASYNC_SLEEP = asyncio.sleep
 
 class GenLoginClient:
     _profile_endpoints = {}
@@ -177,6 +182,21 @@ class GenLoginClient:
         self._profile_endpoints[cache_key] = endpoint
         return endpoint
 
+    async def _connect_to_profile(self, playwright, profile_id: str):
+        """Connect to the profile, refresh a stale cached endpoint once, then stop safely."""
+        cache_key = (self.base_url, str(profile_id))
+        endpoint = await self.run_profile(profile_id)
+        try:
+            return await playwright.chromium.connect_over_cdp(endpoint, timeout=30000)
+        except Exception:
+            self._profile_endpoints.pop(cache_key, None)
+            endpoint = await self.run_profile(profile_id)
+            try:
+                return await playwright.chromium.connect_over_cdp(endpoint, timeout=30000)
+            except Exception as exc:
+                self._profile_endpoints.pop(cache_key, None)
+                raise RuntimeError(f"GenLogin profile {profile_id} chưa sẵn sàng để kết nối CDP ({type(exc).__name__}).") from exc
+
     async def _list_profiles_raw(self):
         schema = await self._schema()
         paths = schema.get("paths", {})
@@ -232,17 +252,97 @@ class GenLoginClient:
             })
         return safe_profiles
 
+    @staticmethod
+    async def _has_protection_interstitial(page):
+        try:
+            text = (await page.locator("body").inner_text(timeout=5000)).lower()
+        except Exception:
+            return False
+        return any(marker in text for marker in (
+            "captcha", "security verification", "verify it's you", "verify you are human",
+            "confirm it's you", "robot check", "xác minh bảo mật", "xác minh danh tính"))
+
+    @staticmethod
+    async def _find_video_input(page, timeout=60000):
+        video_inputs = page.locator('input[type="file"][accept*="video"]')
+        try:
+            await video_inputs.first.wait_for(state="attached", timeout=timeout)
+            return video_inputs.first
+        except Exception:
+            all_inputs = page.locator('input[type="file"]')
+            if await all_inputs.count() != 1:
+                raise RuntimeError("Không nhận diện được duy nhất ô file video.")
+            await all_inputs.first.wait_for(state="attached", timeout=timeout)
+            return all_inputs.first
+
+    @staticmethod
+    async def _upload_surface(page):
+        main = page.get_by_role("main")
+        return main.first if await main.count() == 1 else page
+
+    @staticmethod
+    async def _caption_box(surface):
+        candidates = surface.locator('textarea, [contenteditable="true"]')
+        labelled, unlabelled = [], []
+        for index in range(await candidates.count()):
+            item = candidates.nth(index)
+            if not await item.is_visible():
+                continue
+            attrs = await item.evaluate("el => [el.getAttribute('aria-label'), el.getAttribute('placeholder'), el.getAttribute('data-placeholder'), el.getAttribute('title')].filter(Boolean).join(' ').toLowerCase()")
+            if any(word in attrs for word in ("caption", "describe", "video", "mô tả", "chú thích")):
+                labelled.append(item)
+            else:
+                unlabelled.append(item)
+        if len(labelled) == 1:
+            return labelled[0]
+        if not labelled and len(unlabelled) == 1:
+            return unlabelled[0]
+        return None
+
+    @staticmethod
+    async def _locator_value(locator):
+        return await locator.evaluate("el => ('value' in el ? el.value : el.innerText)")
+
+    @staticmethod
+    async def _processing_visible(surface):
+        candidates = [surface.locator('[role="progressbar"]'), surface.locator('[aria-busy="true"]'),
+                      surface.locator('[data-testid*="progress"]'),
+                      surface.get_by_text(re.compile(r"(uploading|processing video|upload in progress|đang tải lên|đang xử lý video)", re.I))]
+        for locator in candidates:
+            for index in range(await locator.count()):
+                if await locator.nth(index).is_visible():
+                    return True
+        return False
+
+    @staticmethod
+    async def _post_button(surface):
+        button = surface.get_by_role("button", name=re.compile(r"^(Post|Đăng|Publish)$", re.I))
+        return button.first if await button.count() == 1 else None
+
+    @staticmethod
+    async def _public_video_url(page, surface):
+        if "/video/" in page.url:
+            return page.url
+        links = surface.locator('a[href*="/video/"]')
+        for index in range(await links.count()):
+            href = await links.nth(index).get_attribute("href")
+            if href and "/video/" in href and ("tiktok.com/" in href or href.startswith("/@")):
+                candidate = href if href.startswith("http") else "https://www.tiktok.com" + href
+                parsed = urlparse(candidate)
+                if parsed.hostname in {"www.tiktok.com", "tiktok.com", "m.tiktok.com"}:
+                    return urlunsplit(("https", "www.tiktok.com", parsed.path, "", ""))
+        return None
+
     async def prepare_tiktok_tab(self, profile_id: str):
-        """Open or keep a ready TikTok upload tab in an already running profile."""
-        endpoint = await self.run_profile(profile_id)
+        """Start/reuse the requested profile and leave a TikTok upload tab ready."""
         try:
             from playwright.async_api import async_playwright
         except ImportError as exc:
             raise RuntimeError("Thiếu Playwright. Cài dependencies bằng pip install -r requirements.txt.") from exc
         async with async_playwright() as p:
-            browser = await p.chromium.connect_over_cdp(endpoint, timeout=30000)
+            browser = await self._connect_to_profile(p, profile_id)
             if not browser.contexts:
-                return {"status": "needs_login", "message": "GenLogin profile chưa mở browser context; hãy mở profile trong GenLogin."}
+                return {"status": "manual_review", "message": "GenLogin profile chưa mở browser context; kiểm tra profile thủ công."}
             context = browser.contexts[0]
             pages = list(context.pages)
             page = next((candidate for candidate in pages
@@ -252,26 +352,31 @@ class GenLoginClient:
             if page is None:
                 page = await context.new_page()
             if "tiktok.com" not in page.url.lower() or "/upload" not in page.url.lower():
-                await page.goto("https://www.tiktok.com/upload", wait_until="domcontentloaded", timeout=60000)
+                await page.goto("https://www.tiktok.com/upload", wait_until="domcontentloaded", timeout=30000)
+            if await self._has_protection_interstitial(page):
+                return {"status": "manual_review", "message": "TikTok yêu cầu CAPTCHA hoặc xác minh bảo mật; cần người dùng xử lý thủ công."}
             try:
-                await page.locator('input[type="file"]').first.wait_for(state="attached", timeout=90000)
+                await self._find_video_input(page, timeout=60000)
             except Exception:
-                return {"status": "needs_login", "message": "Không thấy biểu mẫu TikTok upload; kiểm tra đăng nhập và trạng thái profile."}
+                return {"status": "manual_review", "message": "Không tìm thấy ô chọn video trên trang TikTok upload; kiểm tra đăng nhập hoặc giao diện profile."}
             return {"status": "ready", "message": "Profile đang mở và tab TikTok upload đã sẵn sàng."}
 
     async def upload_to_tiktok(self, profile_id: str, file_path: str, caption: str,
-                               on_post_clicked=None, on_file_injected=None, on_post_ready=None):
-        """Attach to the existing GenLogin profile and reuse its TikTok upload tab."""
-        endpoint = await self.run_profile(profile_id)
+                               on_post_clicked=None, on_file_injected=None, on_post_ready=None,
+                               on_tiktok_processing=None, on_upload_ready=None,
+                               on_publish_intent=None, allow_post_click=True):
+        """Select one file, verify TikTok processing and caption, and click at most once."""
+        if settings.EFFECTIVE_DRY_RUN:
+            return {"status": "dry_run", "message": "Dry-Run đang bật; GenLogin không được mở và nút Đăng không được bấm."}
         try:
-            from playwright.async_api import async_playwright, expect
+            from playwright.async_api import async_playwright
         except ImportError as exc:
             raise RuntimeError("Thiếu Playwright. Cài dependencies bằng pip install -r requirements.txt.") from exc
         async with async_playwright() as p:
-            browser = await p.chromium.connect_over_cdp(endpoint, timeout=30000)
+            browser = await self._connect_to_profile(p, profile_id)
             try:
                 if not browser.contexts:
-                    return {"status": "needs_login", "message": "GenLogin profile chưa mở browser context; hãy mở profile trong GenLogin."}
+                    return {"status": "manual_review", "message": "GenLogin profile chưa mở browser context; cần kiểm tra thủ công."}
                 context = browser.contexts[0]
                 pages = list(context.pages)
                 page = next((candidate for candidate in pages
@@ -281,62 +386,92 @@ class GenLoginClient:
                 if page is None:
                     page = await context.new_page()
                 if "tiktok.com" not in page.url.lower() or "/upload" not in page.url.lower():
-                    await page.goto("https://www.tiktok.com/upload", wait_until="domcontentloaded", timeout=60000)
-                file_input = page.locator('input[type="file"]').first
+                    await page.goto("https://www.tiktok.com/upload", wait_until="domcontentloaded", timeout=30000)
+                if await self._has_protection_interstitial(page):
+                    return {"status": "manual_review", "message": "TikTok yêu cầu CAPTCHA hoặc xác minh bảo mật; không tự động tiếp tục."}
+                surface = await self._upload_surface(page)
                 try:
-                    await file_input.wait_for(state="attached", timeout=90000)
+                    file_input = await self._find_video_input(page, timeout=60000)
                 except Exception:
-                    return {"status": "needs_login", "message": "Không thấy biểu mẫu tải video trên tab TikTok; profile cần đăng nhập hoặc giao diện cần xử lý."}
+                    return {"status": "manual_review", "message": "Không nhận diện được ô chọn video; kiểm tra đăng nhập và giao diện TikTok."}
+                if await file_input.evaluate("el => Boolean(el.files && el.files.length)"):
+                    return {"status": "manual_review", "message": "Trang TikTok đã có file được chọn; không chọn file lần nữa."}
                 await file_input.set_input_files(file_path)
                 from datetime import datetime, timezone
-                injected_at = datetime.now(timezone.utc)
+                selected_at = datetime.now(timezone.utc)
                 if on_file_injected:
-                    on_file_injected(injected_at)
+                    on_file_injected(selected_at)
+                selected_info = await file_input.evaluate("el => ({name: el.files?.[0]?.name || '', size: el.files?.[0]?.size || 0})")
+                if not selected_info.get("size"):
+                    return {"status": "manual_review", "message": "TikTok chưa xác nhận file đã được chọn; cần kiểm tra profile."}
+                if on_tiktok_processing:
+                    on_tiktok_processing(datetime.now(timezone.utc))
 
                 caption_box = None
-                for selector in ('[contenteditable="true"]', '[data-text="true"]', 'textarea'):
-                    boxes = page.locator(selector)
-                    for index in range(await boxes.count()):
-                        candidate = boxes.nth(index)
-                        if await candidate.is_visible():
-                            caption_box = candidate
-                            break
+                field_deadline = _MONOTONIC() + 60
+                while _MONOTONIC() < field_deadline:
+                    if await self._has_protection_interstitial(page):
+                        return {"status": "manual_review", "message": "TikTok yêu cầu CAPTCHA hoặc xác minh bảo mật sau khi chọn file."}
+                    caption_box = await self._caption_box(surface)
                     if caption_box:
                         break
+                    await _ASYNC_SLEEP(0.5)
                 if caption_box is None:
-                    return {"status": "needs_login", "message": "TikTok chưa hiển thị ô caption; hãy kiểm tra trạng thái đăng nhập của profile."}
+                    return {"status": "manual_review", "message": "Không xác định được duy nhất ô caption trong form upload TikTok."}
                 await caption_box.fill(caption)
-                post_button = page.get_by_role("button", name=__import__("re").compile(r"^(Post|Đăng|Publish)$", __import__("re").I))
-                await expect(post_button).to_be_visible(timeout=180000)
-                await expect(post_button).to_be_enabled(timeout=180000)
+                if await self._locator_value(caption_box) != caption:
+                    return {"status": "manual_review", "message": "Caption trên TikTok không khớp chính xác với caption dự kiến."}
+
+                ready_deadline = _MONOTONIC() + 180
+                stable_ready_checks = 0
+                post_button = None
+                while _MONOTONIC() < ready_deadline:
+                    if await self._has_protection_interstitial(page):
+                        return {"status": "manual_review", "message": "TikTok yêu cầu CAPTCHA hoặc xác minh bảo mật trong lúc xử lý file."}
+                    post_button = await self._post_button(surface)
+                    ready = (post_button is not None and await post_button.is_visible() and
+                             await post_button.is_enabled() and not await self._processing_visible(surface) and
+                             await self._locator_value(caption_box) == caption and
+                             await file_input.evaluate("el => Boolean(el.files && el.files[0] && el.files[0].size > 0)"))
+                    stable_ready_checks = stable_ready_checks + 1 if ready else 0
+                    if stable_ready_checks >= 3:
+                        break
+                    await _ASYNC_SLEEP(1)
+                if stable_ready_checks < 3:
+                    return {"status": "manual_review", "message": "Hết thời gian chờ TikTok xử lý xong file hoặc nút Đăng chưa sẵn sàng; không bấm."}
+
                 post_ready_at = datetime.now(timezone.utc)
+                if on_upload_ready:
+                    on_upload_ready(post_ready_at)
                 if on_post_ready:
                     on_post_ready(post_ready_at)
+                if not allow_post_click:
+                    return {"status": "ready_to_publish", "message": "File và caption đã sẵn sàng; cấu hình không cho phép tự bấm Đăng."}
+
+                # Recheck unique button state immediately before the single click.
+                post_button = await self._post_button(surface)
+                if post_button is None or not await post_button.is_visible() or not await post_button.is_enabled():
+                    return {"status": "manual_review", "message": "Nút Đăng không còn duy nhất, hiển thị hoặc bật; không bấm."}
+                if on_publish_intent is None:
+                    return {"status": "manual_review", "message": "Không có bộ ghi trạng thái bền vững trước khi bấm Đăng; đã dừng an toàn."}
+                if on_publish_intent:
+                    on_publish_intent(datetime.now(timezone.utc))
                 await post_button.click(timeout=30000)
                 clicked_at = datetime.now(timezone.utc)
                 if on_post_clicked:
                     on_post_clicked(clicked_at)
+                result_deadline = _MONOTONIC() + 30
                 verification_url = None
-                if "/video/" in page.url:
-                    verification_url = page.url
-                else:
-                    links = page.locator('a[href*="/video/"]')
-                    for index in range(await links.count()):
-                        href = await links.nth(index).get_attribute("href")
-                        if href and "/video/" in href and ("tiktok.com/" in href or href.startswith("/@")):
-                            verification_url = href if href.startswith("http") else "https://www.tiktok.com" + href
-                            break
-                if verification_url:
-                    parsed_url = urlparse(verification_url)
-                    if parsed_url.hostname not in {"www.tiktok.com", "tiktok.com", "m.tiktok.com"}:
-                        verification_url = None
-                    else:
-                        verification_url = urlunsplit(("https", "www.tiktok.com", parsed_url.path, "", ""))
-                post_match = __import__("re").search(r"/video/(\d+)(?:/|$)", urlparse(verification_url).path) if verification_url else None
+                while _MONOTONIC() < result_deadline:
+                    verification_url = await self._public_video_url(page, surface)
+                    if verification_url:
+                        break
+                    await _ASYNC_SLEEP(1)
+                post_match = re.search(r"/video/(\d+)(?:/|$)", urlparse(verification_url).path) if verification_url else None
                 return {"status": "sent_pending_verification",
-                    "message": "Đã bấm Post; đang chờ bước theo dõi xác minh bài công khai.",
+                    "message": "Đã bấm Đăng đúng một lần; đang chờ xác minh độc lập bài công khai.",
                     "clicked_at": clicked_at, "verification_url": verification_url,
                     "tiktok_video_id": post_match.group(1) if post_match else None}
             finally:
-                # Do not close the user's GenLogin browser/profile; it is managed by GenLogin.
+                # The GenLogin browser/profile belongs to the user and stays open.
                 pass

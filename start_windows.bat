@@ -54,17 +54,19 @@ if errorlevel 1 (
     goto :startup_error
 )
 
-rem Kiem tra FFmpeg (Uu tien thu muc bin dong goi san)
+rem Kiem tra FFmpeg (khong bat buoc tu v1.0.2 vi pipeline su dung file goc)
 if exist "%~dp0bin\ffmpeg.exe" (
     set "PATH=%~dp0bin;%PATH%"
 )
-where ffmpeg >nul 2>&1
-if errorlevel 1 (
-    echo [CANH BAO] Khong tim thay FFmpeg trong PATH hoac thu muc bin.
-    echo Cac tac vu cat clip / chuyen doi video 9:16 can FFmpeg de hoat dong.
-)
 
 if not defined PORT set "PORT=8000"
+if not defined WEBSUB_PORT set "WEBSUB_PORT=8001"
+
+if "%PORT%"=="%WEBSUB_PORT%" (
+    echo [LOI] Cong quan tri va cong WebSub khong duoc trung nhau: %PORT%.
+    echo Hay chon hai cong khac nhau, vi du PORT=8002 va WEBSUB_PORT=8003.
+    goto :startup_error
+)
 
 rem Kiem tra xung dot cong PORT
 "%PYTHON_EXE%" -c "import socket, sys; s=socket.socket(); res=s.connect_ex(('127.0.0.1', int(sys.argv[1]))); s.close(); sys.exit(1 if res==0 else 0)" %PORT%
@@ -76,7 +78,19 @@ if errorlevel 1 (
     echo      netstat -ano ^| findstr :%PORT%
     echo      taskkill /pid ^<PID^> /f
     echo   2. Hoac doi cong khac truoc khi khoi dong, vi du:
-    echo      set PORT=8001 ^&^& start_windows.bat
+    echo      set PORT=8002 ^&^& start_windows.bat
+    goto :startup_error
+)
+
+rem Kiem tra cong WebSub rieng de tranh Uvicorn bi SystemExit khi bind.
+"%PYTHON_EXE%" -c "import socket, sys; s=socket.socket(); res=s.connect_ex(('127.0.0.1', int(sys.argv[1]))); s.close(); sys.exit(1 if res==0 else 0)" %WEBSUB_PORT%
+if errorlevel 1 (
+    echo.
+    echo [LOI] Cong WebSub %WEBSUB_PORT% dang bi mot tien trinh khac chiem dung.
+    echo Kiem tra PID: netstat -ano ^| findstr :%WEBSUB_PORT%
+    echo Dong tien trinh cu neu do la ban Reup ytb dang chay san.
+    echo Hoac chon cong WebSub khac, vi du WEBSUB_PORT=8003.
+    echo Khi doi cong, Quick Tunnel cung phai tro toi cong WebSub moi.
     goto :startup_error
 )
 
@@ -85,11 +99,11 @@ echo    YOUTUBE TO TIKTOK 24/7 MONITOR ^& PUBLISHER
 echo =====================================================================
 echo Python:      "%PYTHON_EXE%"
 echo Quan tri UI: http://127.0.0.1:%PORT% (Bao mat Cuc bo)
-echo Cong WebSub: http://127.0.0.1:8001   (Dung cho Cloudflare Tunnel)
+echo Cong WebSub: http://127.0.0.1:%WEBSUB_PORT%   (Dung cho Cloudflare Tunnel)
 echo.
 echo [HUONG DAN CLOUDFLARE QUICK TUNNEL]:
 echo   Mo mot cua so Command Prompt / PowerShell khac va chay:
-echo   cloudflared tunnel --url http://127.0.0.1:8001
+echo   cloudflared tunnel --url http://127.0.0.1:%WEBSUB_PORT%
 echo   Sau do dan URL https://... vao phan Cai dat trong giao dien Web.
 echo.
 echo Dang khoi dong may chu backend FastAPI tren 127.0.0.1...

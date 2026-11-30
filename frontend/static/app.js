@@ -149,7 +149,7 @@ class App {
       document.getElementById("storage-used-gb").textContent = `${storage.used_gb} GB`;
       document.getElementById("storage-max-gb").textContent = `${storage.max_limit_gb} GB`;
       document.getElementById("storage-free-gb").textContent = `${storage.free_disk_gb} GB`;
-      document.getElementById("storage-policy-desc").textContent = `Chính sách: ${storage.retention_policy}`;
+      document.getElementById("storage-policy-desc").textContent = `Chính sách: ${storage.retention_policy} · chỉ áp dụng sau khi TikTok xác minh đã đăng`;
 
       // Quota
       const quota = data.quota_stats;
@@ -495,8 +495,16 @@ class App {
           case "processing": statusBadge = `<span class="badge badge-warning">Đang xử lý</span>`; break;
           case "ready": statusBadge = `<span class="badge badge-primary">Sẵn sàng đăng</span>`; break;
           case "uploading": statusBadge = `<span class="badge badge-warning">Đang upload</span>`; break;
-          case "sent_pending_verification": statusBadge = `<span class="badge badge-warning">Chờ xác minh</span>`; break;
-          case "published": statusBadge = `<span class="badge badge-success">Đã công khai</span>`; break;
+          case "preparing_profile": statusBadge = `<span class="badge badge-warning">Đang mở TikTok</span>`; break;
+          case "file_selected": statusBadge = `<span class="badge badge-warning">Đã chọn file (chưa xác nhận đã đăng)</span>`; break;
+          case "tiktok_processing": statusBadge = `<span class="badge badge-warning">TikTok đang xử lý file</span>`; break;
+          case "ready_to_publish": statusBadge = `<span class="badge badge-primary">Sẵn sàng đăng · chưa bấm</span>`; break;
+          case "publish_clicking": statusBadge = `<span class="badge badge-warning">Đang chờ kết quả lần bấm</span>`; break;
+          case "sent_pending_verification": statusBadge = `<span class="badge badge-warning">Đã bấm Đăng · chờ xác minh</span>`; break;
+          case "published": statusBadge = `<span class="badge badge-success">Đã xác minh công khai</span>`; break;
+          case "needs_review": statusBadge = `<span class="badge badge-danger">Cần kiểm tra thủ công</span>`; break;
+          case "waiting_profile": statusBadge = `<span class="badge badge-muted">Chờ GenLogin profile</span>`; break;
+          case "waiting_login": statusBadge = `<span class="badge badge-warning">Cần kiểm tra profile</span>`; break;
           case "draft": statusBadge = `<span class="badge badge-success">Bản nháp TikTok</span>`; break;
           case "dry_run": statusBadge = `<span class="badge badge-muted">Dry-Run</span>`; break;
           case "failed": statusBadge = `<span class="badge badge-danger">Lỗi</span>`; break;
@@ -550,6 +558,18 @@ class App {
       document.getElementById("detail-video-id").textContent = v.youtube_video_id;
       document.getElementById("detail-channel-title").textContent = v.channel_title || "";
       document.getElementById("detail-yt-link").href = v.youtube_url;
+      const statusContainer = document.getElementById("detail-status-container");
+      const videoStatusLabels = {
+        detected: "Đã phát hiện", queued: "Đang chờ xử lý", downloading: "Đang tải video",
+        downloaded: "Đã tải video", processing: "Đang xử lý video", ready: "Sẵn sàng gửi",
+        waiting_profile: "Đang chờ GenLogin profile", waiting_login: "Cần kiểm tra profile",
+        uploading: "Đang gửi file", preparing_profile: "Đang mở TikTok", file_selected: "Đã chọn file (chưa xác nhận đã đăng)",
+        tiktok_processing: "TikTok đang xử lý file", ready_to_publish: "Sẵn sàng đăng · chưa bấm",
+        publish_clicking: "Đã ghi nhận ý định bấm · đang chờ xác minh", sent_pending_verification: "Đã bấm Đăng · đang chờ xác minh",
+        published: "Đã xác minh bài công khai", needs_review: "Cần kiểm tra thủ công",
+        dry_run: "Dry-Run · chưa gửi", failed: "Thất bại", skipped: "Đã bỏ qua"
+      };
+      if (statusContainer) statusContainer.textContent = `Trạng thái video: ${videoStatusLabels[v.status] || v.status}`;
 
       document.getElementById("detail-raw-size").textContent = v.raw_file_size ? `${(v.raw_file_size / (1024*1024)).toFixed(1)} MB` : "Chưa tải";
       document.getElementById("detail-proc-size").textContent = v.processed_file_size ? `${(v.processed_file_size / (1024*1024)).toFixed(1)} MB` : "Chưa xử lý";
@@ -557,18 +577,46 @@ class App {
       document.getElementById("detail-duration").textContent = v.duration_seconds ? `${Math.round(v.duration_seconds)}s` : "--";
       document.getElementById("detail-sha256").textContent = v.processed_file_sha256 || v.raw_file_sha256 || "--";
 
+      this.renderDeliveryDetails(v);
+
       const timelineEl = document.getElementById("detail-timeline");
       if (v.logs && v.logs.length > 0) {
-        timelineEl.innerHTML = v.logs.map(log => `
-          <div class="timeline-item ${log.status}">
-            <div class="timeline-dot"></div>
-            <div class="timeline-header">
-              <span>${log.step}</span>
-              <span class="timeline-time">${new Date(log.created_at).toLocaleTimeString()}</span>
-            </div>
-            <div class="timeline-body">${log.message}</div>
-          </div>
-        `).join("");
+        timelineEl.replaceChildren();
+        for (const log of v.logs) {
+          const item = document.createElement("div");
+          item.className = `timeline-item ${log.status}`;
+          const dot = document.createElement("div"); dot.className = "timeline-dot";
+          const header = document.createElement("div"); header.className = "timeline-header";
+          const step = document.createElement("span"); step.textContent = log.step;
+          const time = document.createElement("span"); time.className = "timeline-time";
+          time.textContent = new Date(log.created_at).toLocaleString();
+          header.append(step, time);
+          const body = document.createElement("div"); body.className = "timeline-body";
+          body.textContent = /đã chọn file trong tiktok/i.test(log.message || "") &&
+              !/chưa (xác nhận|đăng|upload)/i.test(log.message || "")
+            ? `${log.message} · Chỉ xác nhận file được chọn; upload hoàn tất và bài đăng chưa được xác nhận.`
+            : log.message;
+          item.append(dot, header, body);
+          if (log.details_json) {
+            try {
+              const d = JSON.parse(log.details_json);
+              const parts = [];
+              if (d.youtube_video_id) parts.push(`YouTube ${d.youtube_video_id}`);
+              if (d.profile_id) parts.push(`Profile ${d.profile_label || d.profile_id}`);
+              if (d.job_id) parts.push(`Job ${d.job_id}`);
+              if (d.attempt_id) parts.push(`Attempt ${d.attempt_id}${d.attempt ? ` (${d.attempt}/${d.attempt_max || "?"})` : ""}`);
+              if (d.old_status || d.new_status) parts.push(`${d.old_status || "—"} → ${d.new_status || "—"}`);
+              if (Number.isFinite(d.seconds_since_websub)) parts.push(`+${d.seconds_since_websub.toFixed(1)}s từ WebSub`);
+              if (parts.length) {
+                const meta = document.createElement("div");
+                meta.style.cssText = "font-size:.72rem;color:var(--text-muted);margin-top:.25rem;word-break:break-word";
+                meta.textContent = parts.join(" · ");
+                item.append(meta);
+              }
+            } catch (_) { /* Older log rows may contain non-JSON details. */ }
+          }
+          timelineEl.append(item);
+        }
       } else {
         timelineEl.innerHTML = `<div style="color: var(--text-muted); font-size: 0.8rem;">Chưa có nhật ký ghi nhận.</div>`;
       }
@@ -577,6 +625,100 @@ class App {
     } catch (e) {
       this.showToast("Không thể tải chi tiết video", "error");
     }
+  }
+
+  renderDeliveryDetails(video) {
+    const container = document.getElementById("detail-deliveries");
+    if (!container) return;
+    container.replaceChildren();
+    const title = document.createElement("strong");
+    title.textContent = "Trạng thái từng GenLogin profile";
+    container.append(title);
+    if (!video.deliveries || !video.deliveries.length) {
+      const empty = document.createElement("div");
+      empty.textContent = "Chưa có profile được gắn; video chưa có job TikTok.";
+      container.append(empty);
+      return;
+    }
+    const labels = {
+      pending: "Đang chờ", retry: "Đã lên lịch thử lại", preparing_profile: "Đang chuẩn bị profile",
+      uploading: "Đang gửi file", preparing_profile: "Đang mở TikTok", file_selected: "Đã chọn file (chưa xác nhận đã đăng)",
+      tiktok_processing: "TikTok đang xử lý file", ready_to_publish: "Sẵn sàng đăng · chưa bấm",
+      publish_clicking: "Đang xác định kết quả lần bấm", sent_pending_verification: "Đã bấm Đăng · chờ xác minh",
+      published: "Đã xác minh công khai", manual_review: "Cần kiểm tra thủ công",
+      needs_review: "Cần kiểm tra thủ công", needs_login: "Cần kiểm tra profile",
+      failed: "Thất bại", skipped: "Đã bỏ qua", dry_run: "Dry-Run · chưa gửi"
+    };
+    for (const delivery of video.deliveries) {
+      const card = document.createElement("div");
+      card.style.cssText = "border:1px solid var(--border);border-radius:6px;padding:.5rem;margin-top:.4rem";
+      const heading = document.createElement("div");
+      heading.style.fontWeight = "700";
+      heading.textContent = `${delivery.label || "GenLogin"} (${delivery.profile_id}) · ${labels[delivery.status] || delivery.status}`;
+      card.append(heading);
+      const attempt = document.createElement("div");
+      attempt.style.cssText = "font-size:.72rem;color:var(--text-muted);word-break:break-word";
+      attempt.textContent = `Job ${delivery.id} · lần ${delivery.attempt_count || 0}/${delivery.max_attempts || 3}` +
+        (delivery.attempt_id ? ` · Attempt ${delivery.attempt_id}` : "");
+      card.append(attempt);
+      const caption = document.createElement("div");
+      caption.style.cssText = "margin-top:.25rem;white-space:pre-wrap;word-break:break-word";
+      caption.textContent = `Caption: ${delivery.caption || "(rỗng)"}`;
+      card.append(caption);
+      if (delivery.error) {
+        const error = document.createElement("div"); error.textContent = delivery.error;
+        error.style.cssText = "margin-top:.2rem;color:#9f1239;white-space:pre-wrap"; card.append(error);
+      }
+      if (delivery.status === "sent_pending_verification") {
+        const help = document.createElement("div");
+        help.textContent = "Bài chưa được đánh dấu thành công. Nhập link video TikTok công khai để xác minh; không gửi lại.";
+        help.style.cssText = "margin-top:.25rem"; card.append(help);
+        const input = document.createElement("input"); input.type = "url";
+        input.id = `verify-url-${delivery.id}`; input.placeholder = "https://www.tiktok.com/@.../video/...";
+        input.className = "form-control"; input.style.marginTop = ".3rem";
+        input.value = delivery.verification_url || ""; card.append(input);
+        const verify = document.createElement("button"); verify.className = "btn btn-secondary btn-sm";
+        verify.style.marginTop = ".3rem"; verify.textContent = "Kiểm tra link công khai";
+        verify.onclick = () => this.verifyDelivery(video.id, delivery.id); card.append(verify);
+      }
+      if (["manual_review", "needs_review", "failed", "needs_login"].includes(delivery.status) &&
+          !delivery.post_clicked_at && !delivery.publish_intent_at) {
+        const retry = document.createElement("button"); retry.className = "btn btn-secondary btn-sm";
+        retry.style.marginTop = ".3rem"; retry.textContent = "Thử lại profile sau khi đã kiểm tra";
+        retry.onclick = () => this.retryDelivery(video.id, delivery.id, Boolean(delivery.file_injected_at));
+        card.append(retry);
+      }
+      container.append(card);
+    }
+  }
+
+  async verifyDelivery(videoId, deliveryId) {
+    const input = document.getElementById(`verify-url-${deliveryId}`);
+    const url = input ? input.value.trim() : "";
+    try {
+      const res = await this.fetchWithAuth(`/api/videos/${videoId}/deliveries/${deliveryId}/verify`, {
+        method: "POST", body: JSON.stringify({ verification_url: url })
+      });
+      const data = await res.json();
+      this.showToast(data.message || data.detail || (res.ok ? "Đã xếp xác minh" : "Không thể xếp xác minh"), res.ok ? "info" : "error");
+      if (res.ok) this.openVideoDetail(videoId);
+    } catch (e) { this.showToast("Không thể gửi link xác minh", "error"); }
+  }
+
+  async retryDelivery(videoId, deliveryId, hadFileSelected) {
+    let confirmedClear = false;
+    if (hadFileSelected) {
+      confirmedClear = window.confirm("Hãy kiểm tra profile TikTok và xóa/đóng phiên upload cũ nếu còn. Xác nhận profile không có bài đang xử lý và không có bài đã đăng cho video này?");
+      if (!confirmedClear) return;
+    }
+    try {
+      const res = await this.fetchWithAuth(`/api/videos/${videoId}/deliveries/${deliveryId}/retry`, {
+        method: "POST", body: JSON.stringify({ confirmed_clear: confirmedClear })
+      });
+      const data = await res.json();
+      this.showToast(data.message || data.detail || "Không thể thử lại lượt giao", res.ok ? "success" : "error");
+      if (res.ok) { this.openVideoDetail(videoId); this.loadVideos(); }
+    } catch (e) { this.showToast("Không thể thử lại lượt giao", "error"); }
   }
 
   async actionRetryVideo() {
@@ -609,15 +751,15 @@ class App {
 
   openManualPostModal() {
     const title = document.getElementById("detail-title").textContent;
-    document.getElementById("manual-post-caption").value = `${title} #shorts #reels`;
+    document.getElementById("manual-post-caption").value = title;
     this.openModal("modal-manual-post");
   }
 
   async submitManualPost() {
     if (!this.activeVideoDetailId) return;
-    const caption = document.getElementById("manual-post-caption").value.trim();
+    const caption = document.getElementById("manual-post-caption").value;
 
-    this.showToast("Đang tiến hành đăng video lên TikTok...", "info");
+    this.showToast("Đang cập nhật luồng gửi cho các profile TikTok...", "info");
     try {
       const res = await this.fetchWithAuth(`/api/videos/${this.activeVideoDetailId}/manual-post`, {
         method: "POST",
@@ -625,7 +767,7 @@ class App {
       });
       if (res.ok) {
         const data = await res.json();
-        this.showToast(data.message, "success");
+        this.showToast(data.message, data.published ? "success" : "info");
         this.closeModal("modal-manual-post");
         this.openVideoDetail(this.activeVideoDetailId);
         this.loadVideos();
