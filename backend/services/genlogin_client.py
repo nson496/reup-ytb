@@ -13,6 +13,15 @@ logger = logging.getLogger(__name__)
 _MONOTONIC = time.monotonic
 _ASYNC_SLEEP = asyncio.sleep
 
+
+class GenLoginProfileDiscoveryError(RuntimeError):
+    """A categorized failure reading profiles from the local GenLogin API."""
+
+    def __init__(self, code: str, message: str):
+        super().__init__(message)
+        self.code = code
+
+
 class GenLoginClient:
     _profile_endpoints = {}
 
@@ -98,13 +107,15 @@ class GenLoginClient:
         if isinstance(body, list):
             return body
         if not isinstance(body, dict):
-            return []
+            return None
         data = body.get("data", body)
+        if isinstance(data, list):
+            return data
         if isinstance(data, dict):
             for key in ("profiles", "lst_profile", "items"):
                 if isinstance(data.get(key), list):
                     return data[key]
-        return data if isinstance(data, list) else []
+        return None
 
     @staticmethod
     def _profile_id(row):
@@ -127,7 +138,7 @@ class GenLoginClient:
                     return self._profile_rows(response.json())
                 except (httpx.HTTPError, ValueError):
                     continue
-        return []
+        return None
 
     async def _running_endpoint(self, profile_id: str):
         try:
@@ -143,7 +154,7 @@ class GenLoginClient:
                     return endpoint
         # GenLogin 4.5.5 exposes active CDP endpoints on this collection route;
         # its per-ID /running/{id} routes return 404.
-        for row in await self._running_profiles_raw():
+        for row in (await self._running_profiles_raw() or []):
             if self._profile_id(row) == str(profile_id):
                 endpoint = self._find_ws_endpoint(row)
                 if endpoint:
@@ -208,22 +219,38 @@ class GenLoginClient:
                     response = await client.get(self.base_url + path)
                     if response.status_code in (404, 405):
                         continue
-                    response.raise_for_status()
-                    body = response.json()
-                    if isinstance(body, list):
-                        return body
-                    if not isinstance(body, dict):
-                        continue
-                    data = body.get("data", body)
-                    if isinstance(data, list):
-                        return data
-                    if isinstance(data, dict):
-                        for key in ("profiles", "lst_profile", "items"):
-                            if isinstance(data.get(key), list):
-                                return data[key]
-                except (httpx.HTTPError, ValueError):
-                    continue
-        raise RuntimeError(f"Không đọc được danh sách profile GenLogin ({self.base_url}); mở /api-docs của ứng dụng để kiểm tra Local API.")
+                    if response.status_code >= 400:
+                        raise GenLoginProfileDiscoveryError(
+                            "genlogin_http_error",
+                            f"GenLogin Local API trả về HTTP {response.status_code} khi đọc danh sách profile.",
+                        )
+                    rows = self._profile_rows(response.json())
+                    if rows is None:
+                        raise GenLoginProfileDiscoveryError(
+                            "genlogin_invalid_response",
+                            "Cấu trúc response danh sách profile của GenLogin không đúng định dạng được hỗ trợ.",
+                        )
+                    return rows
+                except httpx.ConnectError as exc:
+                    raise GenLoginProfileDiscoveryError(
+                        "genlogin_not_running", "Không kết nối được GenLogin Local API; hãy mở GenLogin rồi thử lại."
+                    ) from exc
+                except httpx.TimeoutException as exc:
+                    raise GenLoginProfileDiscoveryError(
+                        "genlogin_timeout", "GenLogin Local API timeout; hãy kiểm tra GenLogin rồi thử lại."
+                    ) from exc
+                except ValueError as exc:
+                    raise GenLoginProfileDiscoveryError(
+                        "genlogin_invalid_response", "GenLogin Local API trả JSON không hợp lệ khi đọc danh sách profile."
+                    ) from exc
+                except httpx.HTTPError as exc:
+                    raise GenLoginProfileDiscoveryError(
+                        "genlogin_http_error", f"Lỗi HTTP khi gọi GenLogin Local API ({type(exc).__name__})."
+                    ) from exc
+        raise GenLoginProfileDiscoveryError(
+            "genlogin_route_not_found",
+            f"Không tìm thấy route đọc profile trong GenLogin Local API ({self.base_url}); kiểm tra API docs GenLogin.",
+        )
 
     async def list_profiles(self):
         """Return safe display fields only; never expose profile cookies/config."""
@@ -231,8 +258,8 @@ class GenLoginClient:
         try:
             running_rows = await self._running_profiles_raw()
         except Exception:
-            running_rows = []
-        running_ids = {self._profile_id(row) for row in running_rows if self._profile_id(row)}
+            running_rows = None
+        running_ids = {self._profile_id(row) for row in (running_rows or []) if self._profile_id(row)}
         safe_profiles = []
         for profile in profiles:
             if not isinstance(profile, dict):
@@ -247,9 +274,14 @@ class GenLoginClient:
                 "profile_id": profile_id,
                 "label": str(label),
                 "status": profile.get("status") if profile.get("status") is not None else "unknown",
-                "is_running": (profile_id in running_ids or bool(profile.get("is_running") or profile.get("running")
-                                or self._find_ws_endpoint(profile))),
+                "is_running": (True if profile_id in running_ids or bool(
+                    profile.get("is_running") or profile.get("running") or self._find_ws_endpoint(profile))
+                    else False if running_rows is not None else None),
             })
+        if profiles and not safe_profiles:
+            raise GenLoginProfileDiscoveryError(
+                "genlogin_invalid_response", "GenLogin trả profile nhưng không có profile ID hợp lệ để hiển thị."
+            )
         return safe_profiles
 
     @staticmethod
@@ -282,22 +314,39 @@ class GenLoginClient:
 
     @staticmethod
     async def _caption_box(surface):
-        candidates = surface.locator('textarea, [contenteditable="true"]')
-        labelled, unlabelled = [], []
-        for index in range(await candidates.count()):
-            item = candidates.nth(index)
-            if not await item.is_visible():
-                continue
-            attrs = await item.evaluate("el => [el.getAttribute('aria-label'), el.getAttribute('placeholder'), el.getAttribute('data-placeholder'), el.getAttribute('title')].filter(Boolean).join(' ').toLowerCase()")
-            if any(word in attrs for word in ("caption", "describe", "video", "mô tả", "chú thích")):
-                labelled.append(item)
-            else:
-                unlabelled.append(item)
-        if len(labelled) == 1:
-            return labelled[0]
-        if not labelled and len(unlabelled) == 1:
-            return unlabelled[0]
-        return None
+        # TikTok's upload caption uses Draft.js in the current UI. Only consider
+        # caption-specific editors; never pick an unrelated comment/search textarea.
+        selector = (
+            '.caption-editor [contenteditable="true"], '
+            '.DraftEditor-root [contenteditable="true"], '
+            '.public-DraftEditor-content[contenteditable="true"], '
+            '[data-testid*="caption" i] [contenteditable="true"], '
+            '[contenteditable="true"][aria-label*="caption" i], '
+            '[contenteditable="true"][data-placeholder*="caption" i], '
+            '.caption-editor textarea, '
+            'textarea[aria-label*="caption" i], textarea[placeholder*="caption" i], '
+            'textarea[name*="caption" i]'
+        )
+        candidates = surface.locator(selector)
+        if await candidates.count() != 1:
+            return None
+        candidate = candidates.first
+        return candidate if await candidate.is_visible() else None
+
+    async def _fill_caption(self, caption_box, caption, surface):
+        await caption_box.click()
+        focused = await caption_box.evaluate(
+            "el => document.activeElement === el || el.contains(document.activeElement)"
+        )
+        if not focused:
+            raise RuntimeError("Không xác nhận được focus đang ở đúng ô caption TikTok; đã dừng trước khi nhập.")
+        await surface.page.keyboard.press('ControlOrMeta+A')
+        await surface.page.keyboard.press('Backspace')
+        await surface.page.keyboard.insert_text(caption)
+        current = await self._locator_value(caption_box)
+        if current != caption:
+            raise RuntimeError("Caption TikTok không khớp nguyên văn sau khi nhập; đã dừng trước khi bấm Đăng.")
+
 
     @staticmethod
     async def _locator_value(locator):
@@ -333,6 +382,31 @@ class GenLoginClient:
                     return urlunsplit(("https", "www.tiktok.com", parsed.path, "", ""))
         return None
 
+    @staticmethod
+    def _is_tiktok_upload_page(page):
+        parsed = urlparse(page.url)
+        return (parsed.hostname in {"www.tiktok.com", "tiktok.com", "m.tiktok.com"}
+                and parsed.path.rstrip("/").lower() == "/upload")
+
+    @classmethod
+    async def _open_tiktok_upload_page(cls, browser):
+        if not browser.contexts:
+            raise RuntimeError("GenLogin profile đã chạy nhưng chưa có browser context.")
+        context = browser.contexts[0]
+        pages = list(context.pages)
+        page = next((candidate for candidate in pages if cls._is_tiktok_upload_page(candidate)), None)
+        if page is None:
+            page = next((candidate for candidate in pages
+                         if urlparse(candidate.url).hostname in {"www.tiktok.com", "tiktok.com", "m.tiktok.com"}), None)
+        if page is None:
+            page = await context.new_page()
+        if not cls._is_tiktok_upload_page(page):
+            await page.goto("https://www.tiktok.com/upload", wait_until="domcontentloaded", timeout=30000)
+        if not cls._is_tiktok_upload_page(page):
+            raise RuntimeError("TikTok chuyển hướng khỏi /upload; không xác nhận được đúng trang upload.")
+        await page.bring_to_front()
+        return page
+
     async def prepare_tiktok_tab(self, profile_id: str):
         """Start/reuse the requested profile and leave a TikTok upload tab ready."""
         try:
@@ -341,24 +415,13 @@ class GenLoginClient:
             raise RuntimeError("Thiếu Playwright. Cài dependencies bằng pip install -r requirements.txt.") from exc
         async with async_playwright() as p:
             browser = await self._connect_to_profile(p, profile_id)
-            if not browser.contexts:
-                return {"status": "manual_review", "message": "GenLogin profile chưa mở browser context; kiểm tra profile thủ công."}
-            context = browser.contexts[0]
-            pages = list(context.pages)
-            page = next((candidate for candidate in pages
-                if "tiktok.com" in candidate.url.lower() and "/upload" in candidate.url.lower()), None)
-            if page is None:
-                page = next((candidate for candidate in pages if "tiktok.com" in candidate.url.lower()), None)
-            if page is None:
-                page = await context.new_page()
-            if "tiktok.com" not in page.url.lower() or "/upload" not in page.url.lower():
-                await page.goto("https://www.tiktok.com/upload", wait_until="domcontentloaded", timeout=30000)
+            page = await self._open_tiktok_upload_page(browser)
             if await self._has_protection_interstitial(page):
                 return {"status": "manual_review", "message": "TikTok yêu cầu CAPTCHA hoặc xác minh bảo mật; cần người dùng xử lý thủ công."}
             try:
                 await self._find_video_input(page, timeout=60000)
-            except Exception:
-                return {"status": "manual_review", "message": "Không tìm thấy ô chọn video trên trang TikTok upload; kiểm tra đăng nhập hoặc giao diện profile."}
+            except Exception as exc:
+                return {"status": "manual_review", "message": f"Không tìm thấy ô chọn video trên trang TikTok upload ({type(exc).__name__}); kiểm tra đăng nhập hoặc giao diện profile."}
             return {"status": "ready", "message": "Profile đang mở và tab TikTok upload đã sẵn sàng."}
 
     async def upload_to_tiktok(self, profile_id: str, file_path: str, caption: str,
@@ -375,18 +438,7 @@ class GenLoginClient:
         async with async_playwright() as p:
             browser = await self._connect_to_profile(p, profile_id)
             try:
-                if not browser.contexts:
-                    return {"status": "manual_review", "message": "GenLogin profile chưa mở browser context; cần kiểm tra thủ công."}
-                context = browser.contexts[0]
-                pages = list(context.pages)
-                page = next((candidate for candidate in pages
-                    if "tiktok.com" in candidate.url.lower() and "/upload" in candidate.url.lower()), None)
-                if page is None:
-                    page = next((candidate for candidate in pages if "tiktok.com" in candidate.url.lower()), None)
-                if page is None:
-                    page = await context.new_page()
-                if "tiktok.com" not in page.url.lower() or "/upload" not in page.url.lower():
-                    await page.goto("https://www.tiktok.com/upload", wait_until="domcontentloaded", timeout=30000)
+                page = await self._open_tiktok_upload_page(browser)
                 if await self._has_protection_interstitial(page):
                     return {"status": "manual_review", "message": "TikTok yêu cầu CAPTCHA hoặc xác minh bảo mật; không tự động tiếp tục."}
                 surface = await self._upload_surface(page)
@@ -418,7 +470,12 @@ class GenLoginClient:
                     await _ASYNC_SLEEP(0.5)
                 if caption_box is None:
                     return {"status": "manual_review", "message": "Không xác định được duy nhất ô caption trong form upload TikTok."}
-                await caption_box.fill(caption)
+                try:
+                    await self._fill_caption(caption_box, caption, surface)
+                except Exception as exc:
+                    return {"status": "manual_review", "message":
+                            f"Không thể nhập và xác minh nguyên văn caption trong đúng editor ({type(exc).__name__}): {exc}"}
+
                 if await self._locator_value(caption_box) != caption:
                     return {"status": "manual_review", "message": "Caption trên TikTok không khớp chính xác với caption dự kiến."}
 
@@ -452,6 +509,8 @@ class GenLoginClient:
                 post_button = await self._post_button(surface)
                 if post_button is None or not await post_button.is_visible() or not await post_button.is_enabled():
                     return {"status": "manual_review", "message": "Nút Đăng không còn duy nhất, hiển thị hoặc bật; không bấm."}
+                if await self._locator_value(caption_box) != caption:
+                    return {"status": "manual_review", "message": "Caption TikTok đã thay đổi hoặc không còn khớp; không bấm Đăng."}
                 if on_publish_intent is None:
                     return {"status": "manual_review", "message": "Không có bộ ghi trạng thái bền vững trước khi bấm Đăng; đã dừng an toàn."}
                 if on_publish_intent:

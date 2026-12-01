@@ -55,12 +55,11 @@ def _caption_for(video, channel=None):
     - Never applies caption templates.
     - Never silently truncates.
     - If title exceeds TikTok limit (2200 UTF-16 code units), marks as invalid and transfers to manual review.
-    Returns: (caption, original_units, final_units, reason_if_invalid)
     """
-    title = (video.title or "").strip()
+    title = video.title or ""
     original_units = _utf16_units(title)
     
-    if not title:
+    if not title.strip():
         return "", 0, 0, "Chưa có tiêu đề video YouTube để đặt caption; cần kiểm tra thủ công."
 
     if original_units > CAPTION_MAX_UTF16_UNITS:

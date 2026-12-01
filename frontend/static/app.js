@@ -1034,24 +1034,132 @@ class App {
   // -------------------------------------------------------------
   // GenLogin Helpers
   // -------------------------------------------------------------
-  async discoverGenLoginProfiles() {
+  async genLoginErrorFromResponse(res) {
+    let payload;
+    try {
+      payload = await res.json();
+    } catch (_e) {
+      return `API trả về response không hợp lệ (HTTP ${res.status}).`;
+    }
+    const detail = payload && payload.detail;
+    const code = detail && typeof detail === "object" ? detail.code : "";
+    const message = detail && typeof detail === "object" ? detail.message : detail;
+    const messages = {
+      genlogin_not_running: "GenLogin chưa chạy hoặc Local API không kết nối được.",
+      genlogin_timeout: "GenLogin Local API timeout; hãy kiểm tra GenLogin rồi thử lại.",
+      genlogin_http_error: "GenLogin Local API trả lỗi HTTP.",
+      genlogin_invalid_response: "Response danh sách profile GenLogin sai định dạng.",
+      genlogin_route_not_found: "Không tìm thấy route danh sách profile của phiên bản GenLogin này.",
+      profile_open_failed: "Không thể mở profile hoặc tab TikTok upload.",
+    };
+    return `${messages[code] || `Yêu cầu GenLogin thất bại (HTTP ${res.status}).`}${message ? ` ${message}` : ""}`;
+  }
+
+  async restoreSavedGenLoginProfiles(select) {
+    if (!select) return;
     try {
       const res = await this.fetchWithAuth("/api/genlogin/profiles");
       if (!res.ok) return;
-      const data = await res.json();
-      const select = document.getElementById("dashboard-genlogin-profile");
-      if (!select) return;
+      const savedProfiles = await res.json();
+      if (!Array.isArray(savedProfiles)) return;
+      const previousValue = select.value;
+      const options = Array.from(select.options || select.children || []);
+      const existingIds = new Set(options.map(option => option.value).filter(Boolean));
+      for (const profile of savedProfiles) {
+        if (!profile || typeof profile.profile_id !== "string" || !profile.profile_id.trim() ||
+            profile.is_active === false || existingIds.has(profile.profile_id)) continue;
+        const option = document.createElement("option");
+        option.value = profile.profile_id;
+        const name = typeof profile.label === "string" && profile.label.trim() ? profile.label.trim() : profile.profile_id;
+        option.textContent = `${name} · ID: ${profile.profile_id} · trạng thái Local API chưa rõ`;
+        options.push(option);
+        existingIds.add(profile.profile_id);
+      }
+      select.replaceChildren(...options);
+      if (options.some(option => option.value === previousValue)) select.value = previousValue;
+    } catch (_e) {
+      // Preserve the current dropdown if both the Local API and backend request fail.
+    }
+  }
 
-      const items = data.items || [];
-      if (items.length > 0) {
-        select.innerHTML = items.map(p => `<option value="${p.profile_id}">${p.title || p.profile_id}</option>`).join("");
-        document.getElementById("tiktok-status-badge").className = "badge badge-success";
-        document.getElementById("tiktok-status-badge").textContent = `${items.length} Profiles`;
+  async discoverGenLoginProfiles() {
+    const select = document.getElementById("dashboard-genlogin-profile");
+    const badge = document.getElementById("tiktok-status-badge");
+    const details = document.getElementById("tiktok-account-details");
+    const setStatus = (kind, text) => {
+      if (badge) {
+        badge.className = `badge ${kind}`;
+        badge.textContent = text;
+      }
+      if (details) details.textContent = text;
+    };
+    if (badge) {
+      badge.className = "badge badge-warning";
+      badge.textContent = "Đang kiểm tra GenLogin…";
+    }
+    try {
+      const controller = new AbortController();
+      const timeoutId = setTimeout(() => controller.abort(), 20000);
+      let res;
+      try {
+        res = await this.fetchWithAuth("/api/genlogin/local-profiles", { signal: controller.signal });
+      } finally {
+        clearTimeout(timeoutId);
+      }
+      if (!res.ok) {
+        const message = await this.genLoginErrorFromResponse(res);
+        const kind = res.status >= 500 ? "badge-danger" : "badge-warning";
+        setStatus(kind, message);
+        await this.restoreSavedGenLoginProfiles(select);
+        return;
+      }
+      let data;
+      try {
+        data = await res.json();
+      } catch (_e) {
+        setStatus("badge-danger", "GenLogin API trả về JSON không hợp lệ; danh sách cũ được giữ nguyên.");
+        await this.restoreSavedGenLoginProfiles(select);
+        return;
+      }
+      if (!select) return;
+      if (!data || !Array.isArray(data.profiles) || data.profiles.some(profile =>
+        !profile || typeof profile !== "object" || typeof profile.profile_id !== "string" || !profile.profile_id.trim())) {
+        setStatus("badge-danger", "Response danh sách profile GenLogin sai định dạng; danh sách cũ được giữ nguyên.");
+        await this.restoreSavedGenLoginProfiles(select);
+        return;
+      }
+
+      const profiles = data.profiles;
+      const previousValue = select.value;
+      const options = [];
+      const placeholder = document.createElement("option");
+      placeholder.value = "";
+      placeholder.textContent = profiles.length ? "Chọn profile GenLogin" : "Local API kết nối · không tìm thấy profile nào";
+      options.push(placeholder);
+      for (const profile of profiles) {
+        const id = profile.profile_id.trim();
+        const name = typeof profile.label === "string" && profile.label.trim() ? profile.label.trim() : id;
+        const connection = profile.is_running === true ? "đang chạy" :
+          profile.is_running === false ? "chưa chạy" : "trạng thái chưa rõ";
+        const option = document.createElement("option");
+        option.value = id;
+        option.textContent = `${name} · ID: ${id} · ${connection}`;
+        options.push(option);
+      }
+      select.replaceChildren(...options);
+      if (profiles.some(profile => profile.profile_id.trim() === previousValue)) select.value = previousValue;
+      if (profiles.length) {
+        setStatus("badge-success", `GenLogin Local API kết nối · ${profiles.length} profile`);
       } else {
-        select.innerHTML = `<option value="">Không tìm thấy profile nào</option>`;
+        setStatus("badge-warning", "GenLogin Local API kết nối · không tìm thấy profile nào");
       }
     } catch (e) {
       console.warn("Discover profiles error:", e);
+      const message = e && e.name === "AbortError"
+        ? "Yêu cầu tới backend bị timeout khi tìm profile GenLogin."
+        : `Không gọi được backend để tìm profile GenLogin: ${e.message || "lỗi kết nối"}`;
+      setStatus("badge-danger", `${message} Danh sách cũ được giữ nguyên.`);
+      await this.restoreSavedGenLoginProfiles(select);
     }
   }
 
@@ -1063,14 +1171,14 @@ class App {
     }
     this.showToast("Đang kết nối profile và mở tab TikTok upload...", "info");
     try {
-      const res = await this.fetchWithAuth(`/api/genlogin/profiles/${select.value}/open-upload`, { method: "POST" });
-      if (res.ok) {
-        const data = await res.json();
-        this.showToast(data.message || "Đã mở tab TikTok upload thành công!", "success");
-      } else {
-        const err = await res.json();
-        throw new Error(err.detail);
+      const profileId = encodeURIComponent(select.value);
+      const res = await this.fetchWithAuth(`/api/genlogin/profiles/${profileId}/open-upload`, { method: "POST" });
+      if (!res.ok) throw new Error(await this.genLoginErrorFromResponse(res));
+      const data = await res.json();
+      if (!data || data.status !== "ready") {
+        throw new Error(data && data.message ? data.message : "Backend chưa xác nhận tab TikTok upload sẵn sàng.");
       }
+      this.showToast(data.message || "Đã mở tab TikTok upload thành công!", "success");
     } catch (e) {
       this.showToast(`Lỗi mở tab: ${e.message}`, "error");
     }

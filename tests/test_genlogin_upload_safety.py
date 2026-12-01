@@ -42,6 +42,8 @@ class FakeLocator:
             return False
         if self.kind == "button":
             return self.page.post_visible
+        if self.kind == "caption":
+            return self.page.caption_visible
         if self.kind == "empty":
             return False
         return True
@@ -52,8 +54,10 @@ class FakeLocator:
     async def evaluate(self, script):
         if "getAttribute('aria-label')" in script:
             return "Describe your video"
+        if "document.activeElement" in script:
+            return self.page.focus_on_click
         if "('value' in el ? el.value : el.innerText)" in script:
-            return self.page.caption
+            return self.page.caption_readback_override if self.page.caption_readback_override is not None else self.page.caption
         if "el.files?.[0]?.name" in script:
             return {"name": "clip.mp4" if self.page.file_selected else "", "size": 2048 if self.page.file_selected else 0}
         if "el.files && el.files.length" in script or "el.files && el.files[0]" in script:
@@ -66,16 +70,11 @@ class FakeLocator:
         self.page.file_selected = True
         self.page.select_count += 1
 
-    async def fill(self, value):
-        self.page.caption = value
-
     async def click(self, timeout=None):
-        assert timeout == 30000
-        self.page.click_count += 1
-        if self.page.intent_events:
-            assert self.page.intent_events[-1] == "intent"
-        if self.page.fail_after_click:
-            raise TimeoutError("mock click response timed out")
+        if self.kind == "caption":
+            self.page.caption_focused = self.page.focus_on_click
+            return
+        raise AssertionError("Tests must never click TikTok's Post button")
 
     async def inner_text(self, timeout=None):
         return ""
@@ -104,23 +103,33 @@ class FakePage:
         self.post_count = post_count
         self.fail_after_click = fail_after_click
         self.file_selected = False
+        self.file_count = 1
         self.select_count = 0
         self.click_count = 0
         self.caption = ""
         self.intent_events = []
+        self.caption_count = 1
+        self.caption_visible = True
+        self.caption_focused = False
+        self.focus_on_click = True
+        self.caption_readback_override = None
+        self.keyboard = FakeKeyboard(self)
 
     async def goto(self, url, **_kwargs):
         self.url = url
+
+    async def bring_to_front(self):
+        self.brought_to_front = True
 
     def locator(self, selector):
         if selector == "body":
             return FakeLocator(self, "body")
         if selector.startswith('input[type="file"][accept*="video"]'):
-            return FakeLocator(self, "file", count=1)
+            return FakeLocator(self, "file", count=self.file_count)
         if selector == 'input[type="file"]':
-            return FakeLocator(self, "file", count=1)
-        if selector == 'textarea, [contenteditable="true"]':
-            return FakeLocator(self, "caption", count=1)
+            return FakeLocator(self, "file", count=self.file_count)
+        if selector.startswith('.caption-editor [contenteditable="true"]'):
+            return FakeLocator(self, "caption", count=self.caption_count)
         if selector == '[role="progressbar"]':
             return FakeLocator(self, "empty", count=0)
         if selector == '[aria-busy="true"]':
@@ -143,6 +152,25 @@ class FakePage:
 class FakeContext:
     def __init__(self, page):
         self.pages = [page]
+
+    async def new_page(self):
+        page = FakePage()
+        self.pages.append(page)
+        return page
+
+
+class FakeKeyboard:
+    def __init__(self, page):
+        self.page = page
+
+    async def press(self, key):
+        assert self.page.caption_focused
+        if key in {"ControlOrMeta+A", "Backspace"}:
+            self.page.caption = ""
+
+    async def insert_text(self, value):
+        assert self.page.caption_focused
+        self.page.caption = value
 
 
 class FakeBrowser:
@@ -189,7 +217,43 @@ def speed_up_waits(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_upload_waits_for_processing_preserves_caption_and_clicks_once(monkeypatch):
+async def test_prepare_profile_opens_and_selects_verified_tiktok_upload_tab(monkeypatch):
+    page = FakePage()
+    page.url = "https://www.tiktok.com/creator-center"
+    install_playwright_fake(monkeypatch, page)
+    client = GenLoginClient()
+
+    async def fake_connect(_playwright, profile_id):
+        assert profile_id == "profile-42"
+        return FakeBrowser(page)
+
+    monkeypatch.setattr(client, "_connect_to_profile", fake_connect)
+    result = await client.prepare_tiktok_tab("profile-42")
+    assert result["status"] == "ready"
+    assert page.url == "https://www.tiktok.com/upload"
+    assert page.brought_to_front
+
+
+@pytest.mark.asyncio
+async def test_prepare_profile_does_not_claim_ready_when_upload_input_missing(monkeypatch):
+    page = FakePage()
+    page.file_count = 0
+    install_playwright_fake(monkeypatch, page)
+    client = GenLoginClient()
+
+    async def fake_connect(_playwright, _profile_id):
+        return FakeBrowser(page)
+
+    monkeypatch.setattr(client, "_connect_to_profile", fake_connect)
+    result = await client.prepare_tiktok_tab("profile-42")
+    assert result["status"] == "manual_review"
+    assert "video" in result["message"].lower()
+    assert page.url == "https://www.tiktok.com/upload"
+    assert page.brought_to_front
+
+
+@pytest.mark.asyncio
+async def test_upload_enters_exact_caption_and_never_clicks_post_in_test(monkeypatch):
     page = FakePage(processing_remaining=2)
     install_playwright_fake(monkeypatch, page)
     speed_up_waits(monkeypatch)
@@ -201,19 +265,50 @@ async def test_upload_waits_for_processing_preserves_caption_and_clicks_once(mon
         return "ws://127.0.0.1/mock"
 
     monkeypatch.setattr(client, "run_profile", fake_run_profile)
-    caption = "Tiếng Việt giữ nguyên ✨ — dấu câu!"
+    caption = "  Tiếng Việt giữ nguyên ✨ — dấu câu!  "
     milestones = []
     result = await client.upload_to_tiktok("fake-profile", "C:/mock/clip.mp4", caption,
         on_file_injected=lambda _at: milestones.append("file_selected"),
         on_tiktok_processing=lambda _at: milestones.append("processing"),
-        on_publish_intent=lambda _at: (page.intent_events.append("intent"), milestones.append("intent")),
-        on_post_clicked=lambda _at: milestones.append("clicked"))
+        on_post_ready=lambda _at: milestones.append("ready"),
+        allow_post_click=False)
 
-    assert result["status"] == "sent_pending_verification"
+    assert result["status"] == "ready_to_publish"
     assert page.select_count == 1
-    assert page.click_count == 1
+    assert page.click_count == 0
     assert page.caption == caption
-    assert milestones.index("processing") < milestones.index("intent") < milestones.index("clicked")
+    assert milestones.index("processing") < milestones.index("ready")
+    assert page.intent_events == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failure", ["missing", "ambiguous", "not_focused", "mismatch"])
+async def test_caption_editor_failure_never_clicks_post(monkeypatch, failure):
+    page = FakePage()
+    if failure == "missing":
+        page.caption_count = 0
+    elif failure == "ambiguous":
+        page.caption_count = 2
+    elif failure == "not_focused":
+        page.focus_on_click = False
+    elif failure == "mismatch":
+        page.caption_readback_override = "wrong caption"
+    install_playwright_fake(monkeypatch, page)
+    speed_up_waits(monkeypatch)
+    monkeypatch.setattr(settings, "DRY_RUN", False)
+    monkeypatch.setattr(settings, "REAL_POSTING_ARMED", True)
+    client = GenLoginClient()
+
+    async def fake_run_profile(_profile_id):
+        return "ws://127.0.0.1/mock"
+
+    monkeypatch.setattr(client, "run_profile", fake_run_profile)
+    result = await client.upload_to_tiktok("fake-profile", "C:/mock/clip.mp4", "exact title",
+        allow_post_click=False)
+    assert result["status"] == "manual_review"
+    assert "caption" in result["message"].lower()
+    assert page.click_count == 0
+    assert page.intent_events == []
 
 
 @pytest.mark.asyncio

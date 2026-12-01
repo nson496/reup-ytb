@@ -127,7 +127,7 @@ async def test_genlogin_profile_list_accepts_documented_response_without_leaking
 
     monkeypatch.setattr("backend.services.genlogin_client.httpx.AsyncClient", FakeAsyncClient)
     profiles = await GenLoginClient(base_url="http://127.0.0.1:55550").list_profiles()
-    assert profiles == [{"profile_id": "local-42", "label": "TikTok main", "status": 1, "is_running": False}]
+    assert profiles == [{"profile_id": "local-42", "label": "TikTok main", "status": 1, "is_running": None}]
 
 
 @pytest.mark.asyncio
@@ -899,6 +899,8 @@ def test_caption_preserves_exact_youtube_title_and_handles_length(test_db):
 
     # Exact title with Vietnamese, casing, emoji, punctuation
     exact_title = "Video Cực Hay: Hướng dẫn Reup 100% Tiếng Việt 🔥✨ (Đừng bỏ lỡ!)"
+    boundary_whitespace_title = "  Exact YouTube title  "
+    assert _caption_for(SimpleNamespace(title=boundary_whitespace_title), channel)[0] == boundary_whitespace_title
     video = Video(channel_id=channel.id, youtube_video_id="CAP01", title=exact_title,
         youtube_url="https://youtu.be/CAP01", detection_source="websub")
     test_db.add(video)
