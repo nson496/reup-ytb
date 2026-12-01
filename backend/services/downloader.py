@@ -2,6 +2,7 @@ import os
 import json
 import hashlib
 import logging
+import shutil
 import subprocess
 from fractions import Fraction
 from datetime import datetime, timezone, timedelta
@@ -21,6 +22,15 @@ class VideoDownloader:
     Enforces copyright ownership rights confirmation, checks disk space,
     calculates SHA256 checksums, and handles encoding backoffs.
     """
+
+    @staticmethod
+    def detect_js_runtime() -> Optional[Tuple[str, str]]:
+        """Detect an available JavaScript runtime for yt-dlp YouTube extraction."""
+        for runtime in ("node", "deno", "bun"):
+            path = shutil.which(runtime)
+            if path:
+                return runtime, path
+        return None
 
     @staticmethod
     def calculate_sha256(file_path: str) -> str:
@@ -142,8 +152,11 @@ class VideoDownloader:
             "--output", target_file,
             "--force-overwrites",
             "--write-info-json",
-            video.youtube_url
         ]
+        js_runtime = cls.detect_js_runtime()
+        if js_runtime:
+            cmd.extend(["--js-runtimes", f"{js_runtime[0]}:{js_runtime[1]}"])
+        cmd.append(video.youtube_url)
 
         logger.info(f"Running yt-dlp for video {video.youtube_video_id} (direct single file, no FFmpeg)")
 

@@ -275,6 +275,28 @@ class App {
     }
   }
 
+  formatApiError(err, fallback = "Có lỗi xảy ra") {
+    if (!err) return fallback;
+    const detail = err.detail !== undefined ? err.detail : err;
+    if (typeof detail === "string") return detail || fallback;
+    if (Array.isArray(detail)) {
+      const parts = detail.map((item) => {
+        if (typeof item === "string") return item;
+        if (item && typeof item === "object") {
+          const loc = Array.isArray(item.loc) ? item.loc.filter((x) => x !== "body").join(".") : "";
+          const msg = item.msg || item.message || JSON.stringify(item);
+          return loc ? `${loc}: ${msg}` : msg;
+        }
+        return String(item);
+      }).filter(Boolean);
+      return parts.length ? parts.join("; ") : fallback;
+    }
+    if (typeof detail === "object") {
+      return detail.message || detail.msg || JSON.stringify(detail);
+    }
+    return String(detail);
+  }
+
   async resolveChannel() {
     const input = document.getElementById("add-channel-url").value.trim();
     if (!input) {
@@ -289,12 +311,12 @@ class App {
     try {
       const res = await this.fetchWithAuth("/api/channels/resolve", {
         method: "POST",
-        body: JSON.stringify({ url: input })
+        body: JSON.stringify({ url_or_handle: input })
       });
 
       if (!res.ok) {
-        const err = await res.json();
-        throw new Error(err.detail || "Không thể xác định kênh YouTube");
+        const err = await res.json().catch(() => null);
+        throw new Error(this.formatApiError(err, "Không thể xác định kênh YouTube"));
       }
 
       this.resolvedChannelData = await res.json();
@@ -361,8 +383,8 @@ class App {
       });
 
       if (!res.ok) {
-        const err = await res.json();
-        throw new Error(err.detail || "Không thể lưu kênh");
+        const err = await res.json().catch(() => null);
+        throw new Error(this.formatApiError(err, "Không thể lưu kênh"));
       }
 
       const created = await res.json();
