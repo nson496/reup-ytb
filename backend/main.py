@@ -22,12 +22,37 @@ from backend.services.queue_worker import queue_worker
 from backend.services.poller_scheduler import poller_scheduler
 from backend.services.tiktok_verifier import tiktok_verification_worker
 
+import re
+
+_SECRET_QUERY_RE = re.compile(r"([?&](?:key|token|access_token|refresh_token)=)[^&\s'\"]+", re.IGNORECASE)
+
+
+def redact_secrets(text: str) -> str:
+    return _SECRET_QUERY_RE.sub(r"\1<redacted>", text)
+
+
+class SecretRedactingFilter(logging.Filter):
+    def filter(self, record: logging.LogRecord) -> bool:
+        if isinstance(record.msg, str):
+            record.msg = redact_secrets(record.msg)
+        if record.args:
+            if isinstance(record.args, tuple):
+                record.args = tuple(redact_secrets(a) if isinstance(a, str) else a for a in record.args)
+            elif isinstance(record.args, dict):
+                record.args = {k: (redact_secrets(v) if isinstance(v, str) else v) for k, v in record.args.items()}
+        return True
+
+
 # Setup structured logging
 logging.basicConfig(
     level=logging.INFO,
     format="%(asctime)s [%(levelname)s] [%(name)s] %(message)s",
     datefmt="%Y-%m-%d %H:%M:%S"
 )
+for _handler in logging.getLogger().handlers:
+    _handler.addFilter(SecretRedactingFilter())
+logging.getLogger("httpx").setLevel(logging.WARNING)
+logging.getLogger("httpcore").setLevel(logging.WARNING)
 logger = logging.getLogger("yt2tiktok")
 
 @asynccontextmanager

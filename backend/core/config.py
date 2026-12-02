@@ -10,7 +10,7 @@ if ENV_PATH.exists():
 
 class Settings:
     APP_NAME: str = "YouTube to TikTok 24/7 Monitor & Publisher"
-    APP_VERSION: str = "1.0.4"
+    APP_VERSION: str = "1.0.5"
     ENV: str = os.getenv("ENV", "production")
     DEBUG: bool = os.getenv("DEBUG", "false").lower() == "true"
     

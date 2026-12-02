@@ -348,35 +348,46 @@ class App {
   async confirmAddChannel() {
     if (!this.resolvedChannelData) return;
 
-    const rightsConfirmed = document.getElementById("channel-rights-confirmed").checked;
-    if (!rightsConfirmed) {
-      this.showToast("Bạn bắt buộc phải xác nhận có quyền sở hữu hoặc phân phối nội dung video này.", "warning");
-      return;
+    const btn = document.getElementById("btn-save-channel");
+    if (btn) {
+      btn.textContent = "Đang lưu...";
+      btn.disabled = true;
     }
 
-    const payload = {
-      channel_id: this.resolvedChannelData.channel_id,
-      handle: this.resolvedChannelData.handle,
-      title: this.resolvedChannelData.title,
-      description: this.resolvedChannelData.description,
-      thumbnail_url: this.resolvedChannelData.thumbnail_url,
-      custom_url: this.resolvedChannelData.custom_url,
-      uploads_playlist_id: this.resolvedChannelData.uploads_playlist_id,
-      rights_confirmed: true,
-      polling_interval: parseInt(document.getElementById("channel-interval").value, 10),
-      posting_mode: document.getElementById("channel-posting-mode").value,
-      video_processing_mode: document.getElementById("channel-processing-mode").value,
-      clip_start_seconds: parseFloat(document.getElementById("channel-clip-start").value || "0"),
-      clip_duration_seconds: parseFloat(document.getElementById("channel-clip-duration").value || "60"),
-      caption_template: document.getElementById("channel-caption-template").value.trim(),
-      fast_path_enabled: document.getElementById("channel-fast-path-enabled").checked
-    };
-
-    const btn = document.getElementById("btn-save-channel");
-    btn.textContent = "Đang lưu...";
-    btn.disabled = true;
-
     try {
+      const rightsEl = document.getElementById("channel-rights-confirmed");
+      const rightsConfirmed = rightsEl ? rightsEl.checked : false;
+      if (!rightsConfirmed) {
+        this.showToast("Bạn bắt buộc phải xác nhận có quyền sở hữu hoặc phân phối nội dung video này.", "warning");
+        return;
+      }
+
+      const intervalEl = document.getElementById("channel-interval");
+      const postingModeEl = document.getElementById("channel-posting-mode");
+      const procModeEl = document.getElementById("channel-processing-mode");
+      const clipStartEl = document.getElementById("channel-clip-start");
+      const clipDurEl = document.getElementById("channel-clip-duration");
+      const captionTplEl = document.getElementById("channel-caption-template");
+      const fastPathEl = document.getElementById("channel-fast-path-enabled");
+
+      const payload = {
+        channel_id: this.resolvedChannelData.channel_id,
+        handle: this.resolvedChannelData.handle,
+        title: this.resolvedChannelData.title,
+        description: this.resolvedChannelData.description,
+        thumbnail_url: this.resolvedChannelData.thumbnail_url,
+        custom_url: this.resolvedChannelData.custom_url,
+        uploads_playlist_id: this.resolvedChannelData.uploads_playlist_id,
+        rights_confirmed: true,
+        polling_interval: intervalEl ? parseInt(intervalEl.value, 10) : 60,
+        posting_mode: postingModeEl ? postingModeEl.value : "direct",
+        video_processing_mode: procModeEl ? procModeEl.value : "original",
+        clip_start_seconds: clipStartEl ? parseFloat(clipStartEl.value || "0") : 0,
+        clip_duration_seconds: clipDurEl ? parseFloat(clipDurEl.value || "60") : 60,
+        caption_template: captionTplEl ? captionTplEl.value.trim() : "",
+        fast_path_enabled: fastPathEl ? fastPathEl.checked : true
+      };
+
       const res = await this.fetchWithAuth("/api/channels", {
         method: "POST",
         body: JSON.stringify(payload)
@@ -388,45 +399,66 @@ class App {
       }
 
       const created = await res.json();
-      const rawProfiles = document.getElementById("channel-genlogin-profiles").value;
+      const rawProfilesEl = document.getElementById("channel-genlogin-profiles");
+      const rawProfiles = rawProfilesEl ? rawProfilesEl.value : "";
+      let profileLinkWarning = null;
       if (rawProfiles && rawProfiles.trim()) {
         const pids = rawProfiles.split(",").map(p => p.trim()).filter(Boolean);
         if (pids.length > 0) {
-          await this.saveChannelGenLoginProfiles(created.id, pids);
+          profileLinkWarning = await this.saveChannelGenLoginProfiles(created.id, pids);
         }
       }
 
-      this.showToast(`Đã thêm kênh '${created.title}' vào danh sách theo dõi 24/7!`, "success");
+      if (profileLinkWarning) {
+        this.showToast(`Đã lưu kênh '${created.title}', nhưng liên kết GenLogin profile gặp lỗi: ${profileLinkWarning}`, "warning");
+      } else {
+        this.showToast(`Đã thêm kênh '${created.title}' vào danh sách theo dõi 24/7!`, "success");
+      }
       this.closeModal("modal-add-channel");
       this.resolvedChannelData = null;
-      document.getElementById("channel-preview-box").style.display = "none";
-      document.getElementById("channel-options-box").style.display = "none";
-      document.getElementById("add-channel-url").value = "";
-      document.getElementById("channel-rights-confirmed").checked = false;
+      const previewBox = document.getElementById("channel-preview-box");
+      if (previewBox) previewBox.style.display = "none";
+      const optionsBox = document.getElementById("channel-options-box");
+      if (optionsBox) optionsBox.style.display = "none";
+      const urlInput = document.getElementById("add-channel-url");
+      if (urlInput) urlInput.value = "";
+      if (rightsEl) rightsEl.checked = false;
       this.loadChannels();
 
     } catch (e) {
-      this.showToast(e.message, "error");
+      this.showToast(e.message || "Không thể lưu kênh", "error");
     } finally {
-      btn.textContent = "Lưu và Bắt đầu theo dõi";
-      btn.disabled = false;
+      if (btn) {
+        btn.textContent = "Lưu và Bắt đầu theo dõi";
+        btn.disabled = false;
+      }
     }
   }
 
   async saveChannelGenLoginProfiles(channelId, profileIds) {
     try {
       for (const pid of profileIds) {
-        await this.fetchWithAuth("/api/genlogin/profiles", {
+        const addRes = await this.fetchWithAuth("/api/genlogin/profiles", {
           method: "POST",
-          body: JSON.stringify({ profile_id: pid, title: "Profile " + pid })
+          body: JSON.stringify({ profile_id: pid, label: "Profile " + pid })
         });
+        if (!addRes.ok) {
+          const err = await addRes.json().catch(() => null);
+          return this.formatApiError(err, `Không thể thêm profile ${pid}`);
+        }
       }
-      await this.fetchWithAuth(`/api/genlogin/channels/${channelId}/profiles`, {
+      const linkRes = await this.fetchWithAuth(`/api/genlogin/channels/${channelId}/profiles`, {
         method: "PUT",
         body: JSON.stringify({ profile_ids: profileIds })
       });
+      if (!linkRes.ok) {
+        const err = await linkRes.json().catch(() => null);
+        return this.formatApiError(err, "Không thể gắn profile vào kênh");
+      }
+      return null;
     } catch (e) {
       console.warn("Save profile links error:", e);
+      return e.message || "Lỗi kết nối khi lưu profile";
     }
   }
 

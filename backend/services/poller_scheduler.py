@@ -14,6 +14,14 @@ from backend.api.webhook import process_pending_websub_events
 
 logger = logging.getLogger(__name__)
 
+def _as_utc(dt: Optional[datetime]) -> Optional[datetime]:
+    if dt is None:
+        return None
+    if dt.tzinfo is None:
+        return dt.replace(tzinfo=timezone.utc)
+    return dt.astimezone(timezone.utc)
+
+
 class PollerScheduler:
     """
     24/7 background scheduler that coordinates:
@@ -72,7 +80,7 @@ class PollerScheduler:
                 await asyncio.to_thread(process_pending_websub_events)
                 # 1. Check WebSub lease renewals once every hour
                 now = datetime.now(timezone.utc)
-                if not self._last_websub_check or (now - self._last_websub_check) > timedelta(hours=1):
+                if not self._last_websub_check or (now - _as_utc(self._last_websub_check)) > timedelta(hours=1):
                     self._last_websub_check = now
                     await WebSubClient.check_and_renew_expiring_leases(db)
 
@@ -91,31 +99,35 @@ class PollerScheduler:
 
                         # Check if it's time to poll this channel
                         should_poll = False
-                        if not channel.last_polled_at:
+                        last_polled = _as_utc(channel.last_polled_at)
+                        if not last_polled:
                             should_poll = True
                         else:
-                            time_since = (now - channel.last_polled_at).total_seconds()
+                            time_since = (now - last_polled).total_seconds()
                             if time_since >= effective_interval:
                                 should_poll = True
 
                         if should_poll:
-                            # Primary source: YouTube Data API (playlistItems.list)
-                            if settings.YOUTUBE_API_KEY and channel.api_status not in {"quota_exceeded", "error"} and reason != "quota_exhausted_fallback_to_feeds":
-                                await YouTubeDetector.poll_youtube_api(
-                                    db=db,
-                                    channel=channel,
-                                    max_results=15,
-                                    is_startup_sweep=False
-                                )
-                            else:
-                                # Fallback source: Atom Feed
-                                await YouTubeDetector.poll_atom_feed(
-                                    db=db,
-                                    channel=channel
-                                )
+                            try:
+                                # Primary source: YouTube Data API (playlistItems.list)
+                                if settings.YOUTUBE_API_KEY and channel.api_status not in {"quota_exceeded", "error"} and reason != "quota_exhausted_fallback_to_feeds":
+                                    await YouTubeDetector.poll_youtube_api(
+                                        db=db,
+                                        channel=channel,
+                                        max_results=15,
+                                        is_startup_sweep=False
+                                    )
+                                else:
+                                    # Fallback source: Atom Feed
+                                    await YouTubeDetector.poll_atom_feed(
+                                        db=db,
+                                        channel=channel
+                                    )
+                            except Exception:
+                                logger.exception("Poller failed for channel %s", channel.channel_id)
 
-            except Exception as e:
-                logger.error("Poller scheduler loop failed (%s).", type(e).__name__)
+            except Exception:
+                logger.exception("Poller scheduler loop failed")
             finally:
                 db.close()
 

@@ -3,7 +3,7 @@
 # YouTube to TikTok 24/7 Monitor & Publisher
 # ==============================================================================
 param(
-    [string]$Version = "1.0.4",
+    [string]$Version = "1.0.5",
     [switch]$IncludeRuntime = $true
 )
 
