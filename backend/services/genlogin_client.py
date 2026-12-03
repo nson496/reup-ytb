@@ -829,7 +829,56 @@ class GenLoginClient:
                     "message": "Composer TikTok đang mở; đã nhận diện input video, chưa chọn file.",
                     "diagnostics": diagnostics}
 
-    async def upload_to_tiktok(self, profile_id: str, file_path: str, caption: str,
+    async def _reset_tiktok_upload_page_after_failure(self, profile_id: str):
+        """Reset a failed pre-publish composer so a later job starts cleanly."""
+        try:
+            from playwright.async_api import async_playwright
+            async with async_playwright() as p:
+                browser = await self._connect_to_profile(p, profile_id)
+                page = await self._open_tiktok_upload_page(browser, allow_navigation=True)
+                if page is None or await self._tiktok_gate_state(page):
+                    return False
+                await page.goto(TIKTOK_STUDIO_UPLOAD_URL, wait_until="domcontentloaded", timeout=30000)
+                if not self._is_tiktok_upload_page(page):
+                    return False
+                await page.bring_to_front()
+                return True
+        except Exception as exc:
+            logger.warning("Could not reset TikTok profile to upload page after a pre-publish error (%s)",
+                           type(exc).__name__)
+            return False
+
+    async def upload_to_tiktok(self, profile_id: str, file_path: str, caption: str, *args, **kwargs):
+        """Run one delivery and reset TikTok to a clean upload page after pre-publish errors."""
+        publish_intent_recorded = False
+        publish_callback = kwargs.get("on_publish_intent")
+        if publish_callback:
+            def track_publish_intent(*callback_args, **callback_kwargs):
+                nonlocal publish_intent_recorded
+                publish_intent_recorded = True
+                return publish_callback(*callback_args, **callback_kwargs)
+
+            kwargs["on_publish_intent"] = track_publish_intent
+
+        try:
+            result = await self._upload_to_tiktok_impl(profile_id, file_path, caption, *args, **kwargs)
+        except Exception:
+            if not publish_intent_recorded and not settings.EFFECTIVE_DRY_RUN:
+                await self._reset_tiktok_upload_page_after_failure(profile_id)
+            raise
+
+        reset_reason = (result.get("status") == "manual_review" and
+                        result.get("reason") not in {"needs_login", "challenge"})
+        if reset_reason and not publish_intent_recorded:
+            reset = await self._reset_tiktok_upload_page_after_failure(profile_id)
+            result["upload_page_reset"] = reset
+            if reset:
+                result["message"] += " Đã đưa TikTok về trang Upload để job sau không nhận nhầm composer cũ."
+            else:
+                result["message"] += " Chưa thể tự đưa TikTok về trang Upload; cần kiểm tra profile thủ công."
+        return result
+
+    async def _upload_to_tiktok_impl(self, profile_id: str, file_path: str, caption: str,
                                on_post_clicked=None, on_file_injected=None, on_post_ready=None,
                                on_tiktok_processing=None, on_upload_ready=None,
                                on_publish_intent=None, allow_post_click=True,
@@ -1012,6 +1061,15 @@ class GenLoginClient:
                     processing_now = await self._processing_visible(surface)
                     file_upload_state = await self._visible_file_upload_state(page, expected_file)
                     processing_now = processing_now or file_upload_state == "processing"
+                    preview_now = await self._has_media_preview(surface)
+                    matching_media_now = await self._media_card_matches_file(surface, expected_file)
+                    # TikTok can render the caption editor before it publishes its
+                    # upload receipt. Keep observing while the caption field loads;
+                    # otherwise late "Uploaded" / preview evidence is read but
+                    # never promoted to the media-confirmed state.
+                    if (processing_now or file_upload_state == "uploaded" or preview_now or
+                            matching_media_now):
+                        tik_tok_media_confirmed = True
                     if processing_now and not processing_reported:
                         processing_reported = True
                         if on_tiktok_processing:
@@ -1035,6 +1093,23 @@ class GenLoginClient:
                     return {"status": "manual_review", "stage": "caption", "message": "Caption editor không khớp chính xác với tiêu đề nguồn sau khi nhập; dừng trước khi đăng."}
                 if on_caption_confirmed:
                     on_caption_confirmed(datetime.now(timezone.utc))
+
+                # TikTok Studio may only show the filename + "Uploaded" receipt
+                # after the caption editor has finished its React update. Re-read
+                # job-specific upload evidence at this boundary before declaring
+                # the upload unverified.
+                if not tik_tok_media_confirmed:
+                    file_upload_state = await self._visible_file_upload_state(page, expected_file)
+                    processing_now = await self._processing_visible(surface)
+                    preview_now = await self._has_media_preview(surface)
+                    matching_media_now = await self._media_card_matches_file(surface, expected_file)
+                    if (file_upload_state in {"processing", "uploaded"} or processing_now or
+                            preview_now or matching_media_now):
+                        tik_tok_media_confirmed = True
+                    if processing_now and not processing_reported:
+                        processing_reported = True
+                        if on_tiktok_processing:
+                            on_tiktok_processing(datetime.now(timezone.utc))
 
                 if not tik_tok_media_confirmed:
                     return {"status": "manual_review", "stage": "upload", "message":

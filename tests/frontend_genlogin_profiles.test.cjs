@@ -48,7 +48,10 @@ function buildApp() {
   assert.notEqual(testableSource, source, "app.js bootstrap marker should be present");
   const context = vm.createContext({
     document,
-    window: { location: { search: "", pathname: "/" }, history: { replaceState() {} } },
+    window: {
+      location: { search: "", pathname: "/" }, history: { replaceState() {} },
+      confirm: () => true,
+    },
     localStorage: { getItem: () => null, setItem() {} },
     URLSearchParams,
     AbortController,

@@ -217,6 +217,7 @@ class FakePage:
         self.body_text = ""
         self.main_text = ""
         self.show_upload_status_on_file_selection = False
+        self.show_upload_status_after_caption = False
         self.page_title = "TikTok Studio"
         self.caption = ""
         self.intent_events = []
@@ -353,6 +354,8 @@ class FakeKeyboard:
     async def insert_text(self, value):
         assert self.page.caption_focused
         self.page.caption = value
+        if self.page.show_upload_status_after_caption:
+            self.page.body_text = f"{self.page.file_identity['name']} Uploaded (413.42KB)"
 
 
 class FakeBrowser:
@@ -557,7 +560,7 @@ async def test_dry_run_never_opens_genlogin_or_clicks(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_removed_input_keeps_composer_state_and_url_change_does_not_reload(monkeypatch, tmp_path):
+async def test_error_resets_removed_input_composer_to_upload_without_reselecting(monkeypatch, tmp_path):
     page = FakePage(post_enabled=False)
     page.remove_input_after_selection = True
     page.hide_preview_after_selection = True
@@ -591,8 +594,9 @@ async def test_removed_input_keeps_composer_state_and_url_change_does_not_reload
     assert page.select_count == 1
     assert page.caption == caption
     assert page.reads_after_input_removal == 0
-    assert page.url.endswith("/tiktokstudio/upload?draft=mock")
-    assert page.goto_calls == 0
+    assert page.url == "https://www.tiktok.com/tiktokstudio/upload"
+    assert page.goto_calls == 1
+    assert result["upload_page_reset"] is True
     assert page.click_count == 0
 
 
@@ -812,7 +816,8 @@ async def test_image_input_is_never_selected_as_video_picker(monkeypatch, tmp_pa
     assert result["stage"] == "picker"
     assert result["reason"] == "picker_not_found"
     assert page.select_count == 0
-    assert page.goto_calls == 0
+    assert page.goto_calls == 1
+    assert result["upload_page_reset"] is True
     assert page.click_count == 0
 
 
@@ -965,6 +970,37 @@ async def test_exact_filename_and_tiktok_uploaded_status_confirm_file(monkeypatc
 
     assert result["status"] == "ready_to_publish"
     assert page.caption == "exact caption"
+    assert page.select_count == 1
+    assert page.click_count == 0
+
+
+@pytest.mark.asyncio
+async def test_late_uploaded_receipt_during_caption_wait_confirms_media(monkeypatch, tmp_path):
+    page = FakePage()
+    page.hide_preview_after_selection = True
+    page.show_upload_status_after_caption = True
+    install_playwright_fake(monkeypatch, page)
+    speed_up_waits(monkeypatch)
+    monkeypatch.setattr(settings, "DRY_RUN", False)
+    monkeypatch.setattr(settings, "REAL_POSTING_ARMED", True)
+    client = GenLoginClient()
+
+    async def fake_run_profile(_profile_id):
+        return "ws://127.0.0.1/mock"
+
+    monkeypatch.setattr(client, "run_profile", fake_run_profile)
+    milestones = []
+    result = await client.upload_to_tiktok(
+        "fake-profile", mock_video_path(tmp_path), "YouTube exact title",
+        on_caption_confirmed=lambda _at: milestones.append("caption_confirmed"),
+        on_upload_complete=lambda _at: milestones.append("upload_complete"),
+        on_publish_intent=lambda _at: milestones.append("publish_intent"),
+        allow_post_click=False,
+    )
+
+    assert result["status"] == "ready_to_publish"
+    assert page.caption == "YouTube exact title"
+    assert milestones == ["caption_confirmed", "upload_complete"]
     assert page.select_count == 1
     assert page.click_count == 0
 
