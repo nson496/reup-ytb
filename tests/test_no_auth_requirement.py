@@ -27,5 +27,5 @@ def test_endpoints_accessible_without_token(test_db):
 
     # 5. System status endpoint
     system_status = get_system_status(current_user=current_user, db=test_db)
-    assert system_status.app_version == "1.0.8"
+    assert system_status.app_version == "1.0.9"
     assert system_status.websub_port == 8001

@@ -2,6 +2,7 @@ import os
 import sys
 import asyncio
 import logging
+import threading
 from contextlib import asynccontextmanager
 from pathlib import Path
 
@@ -16,11 +17,12 @@ from backend.core.config import settings, load_persisted_settings
 from backend.core.security import hash_password
 from backend.database import engine, Base, SessionLocal
 from backend.migrations import run_safe_migrations
-from backend.models.database_models import User
+from backend.models.database_models import Channel, SystemSetting, User
 from backend.api import auth, channels, videos, settings as settings_api, system, webhook, tiktok_oauth, genlogin
 from backend.services.queue_worker import queue_worker
 from backend.services.poller_scheduler import poller_scheduler
 from backend.services.tiktok_verifier import tiktok_verification_worker
+from backend.services.websub_client import WebSubClient
 
 import re
 
@@ -54,6 +56,21 @@ for _handler in logging.getLogger().handlers:
 logging.getLogger("httpx").setLevel(logging.WARNING)
 logging.getLogger("httpcore").setLevel(logging.WARNING)
 logger = logging.getLogger("yt2tiktok")
+desktop_shutdown_requested = threading.Event()
+
+
+async def _resubscribe_desktop_channels() -> None:
+    """Move active channel subscriptions to the current desktop Quick Tunnel URL."""
+    db = SessionLocal()
+    try:
+        channels = db.query(Channel).filter(Channel.is_active.is_(True)).all()
+        for channel in channels:
+            try:
+                await WebSubClient.subscribe(db, channel)
+            except Exception:
+                logger.exception("Desktop WebSub re-subscription failed for channel_id=%s", channel.channel_id)
+    finally:
+        db.close()
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
@@ -63,9 +80,30 @@ async def lifespan(app: FastAPI):
     run_safe_migrations(engine)
 
     # Initialize default admin user & load persistent settings from SQLite
+    desktop_mode = os.getenv("DESKTOP_APP_MODE") == "1"
+    desktop_tunnel_url = os.getenv("DESKTOP_TUNNEL_URL", "").strip().rstrip("/")
+    resubscribe_desktop = False
     db = SessionLocal()
     try:
         load_persisted_settings(db)
+        if desktop_mode and desktop_tunnel_url.startswith("https://"):
+            setting = db.query(SystemSetting).filter(SystemSetting.key == "webhook_base_url").first()
+            previous_url = (setting.value or "").strip().rstrip("/") if setting else ""
+            settings.WEBHOOK_BASE_URL = desktop_tunnel_url
+            if setting is None:
+                setting = SystemSetting(
+                    key="webhook_base_url",
+                    value=desktop_tunnel_url,
+                    is_secret=False,
+                    description="Public Cloudflare Quick Tunnel URL (desktop app)",
+                )
+                db.add(setting)
+            elif previous_url != desktop_tunnel_url:
+                setting.value = desktop_tunnel_url
+                setting.description = "Public Cloudflare Quick Tunnel URL (desktop app)"
+            if previous_url != desktop_tunnel_url:
+                db.commit()
+                resubscribe_desktop = True
         admin_user = db.query(User).filter(User.username == settings.ADMIN_USERNAME).first()
         if not admin_user:
             logger.info(f"Initializing default user '{settings.ADMIN_USERNAME}'...")
@@ -83,6 +121,7 @@ async def lifespan(app: FastAPI):
     # Start WebSub callback listener on WEBSUB_PORT (default 8001) for Cloudflare Tunnel
     websub_server = None
     websub_task = None
+    desktop_resubscribe_task = None
     if not is_testing:
         try:
             import uvicorn
@@ -97,6 +136,16 @@ async def lifespan(app: FastAPI):
             websub_server = uvicorn.Server(websub_config)
             websub_task = asyncio.create_task(websub_server.serve())
             logger.info(f"Dual-Port Security: WebSub callback listener started on {settings.WEBSUB_HOST}:{settings.WEBSUB_PORT}")
+            if desktop_mode and resubscribe_desktop:
+                async def resubscribe_after_receiver_ready():
+                    deadline = asyncio.get_running_loop().time() + 15
+                    while not websub_server.started and asyncio.get_running_loop().time() < deadline:
+                        await asyncio.sleep(0.1)
+                    if websub_server.started:
+                        await _resubscribe_desktop_channels()
+                    else:
+                        logger.error("Desktop tunnel URL changed, but WebSub receiver did not start; subscriptions were not refreshed.")
+                desktop_resubscribe_task = asyncio.create_task(resubscribe_after_receiver_ready())
         except Exception as exc:
             logger.error(f"Failed to start isolated WebSub server on port {settings.WEBSUB_PORT}: {exc}")
 
@@ -111,6 +160,12 @@ async def lifespan(app: FastAPI):
     # Shutdown
     if not is_testing:
         logger.info("Shutting down background workers...")
+        if desktop_resubscribe_task and not desktop_resubscribe_task.done():
+            desktop_resubscribe_task.cancel()
+            try:
+                await desktop_resubscribe_task
+            except asyncio.CancelledError:
+                pass
         queue_worker.stop()
         poller_scheduler.stop()
         tiktok_verification_worker.stop()
@@ -218,3 +273,11 @@ def health_check():
         "webhook_base_url": settings.WEBHOOK_BASE_URL,
         "dry_run": settings.EFFECTIVE_DRY_RUN
     }
+
+
+@app.post("/api/internal/shutdown")
+async def desktop_shutdown():
+    if os.getenv("DESKTOP_APP_MODE") != "1":
+        return JSONResponse(status_code=404, content={"detail": "Not found"})
+    desktop_shutdown_requested.set()
+    return {"status": "shutting_down"}

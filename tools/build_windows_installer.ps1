@@ -1,5 +1,5 @@
 param(
-    [string]$Version = "1.0.8",
+    [string]$Version = "1.0.9",
     [string]$SourceDir = ""
 )
 
@@ -9,9 +9,20 @@ if (-not $SourceDir) {
     $SourceDir = Join-Path $ProjectRoot "dist\reup-ytb-windows-v$Version"
 }
 $SourceDir = (Resolve-Path $SourceDir).Path
-if (-not (Test-Path (Join-Path $SourceDir "start_windows.bat")) -or
-    -not (Test-Path (Join-Path $SourceDir "python\python.exe"))) {
+if (-not (Test-Path (Join-Path $SourceDir "desktop_app.py")) -or
+    -not (Test-Path (Join-Path $SourceDir "python\pythonw.exe"))) {
     throw "Source package is incomplete: $SourceDir"
+}
+
+$CacheDir = Join-Path $ProjectRoot "dist\cache"
+New-Item -ItemType Directory -Force -Path $CacheDir | Out-Null
+$WebView2Bootstrapper = Join-Path $CacheDir "MicrosoftEdgeWebView2Setup.exe"
+if (-not (Test-Path $WebView2Bootstrapper)) {
+    Invoke-WebRequest -Uri "https://go.microsoft.com/fwlink/p/?LinkId=2124703" -OutFile $WebView2Bootstrapper
+}
+$webviewHeader = [System.IO.File]::ReadAllBytes($WebView2Bootstrapper)
+if ($webviewHeader.Length -lt 2 -or $webviewHeader[0] -ne 0x4D -or $webviewHeader[1] -ne 0x5A) {
+    throw "Downloaded WebView2 bootstrapper is not a valid Windows executable."
 }
 
 $CompilerCandidates = @(
@@ -36,6 +47,7 @@ $NsisArgs = @(
     "/DAPP_VERSION=$Version",
     "/DAPP_SOURCE=$SourceDir",
     "/DAPP_OUTPUT=$OutputDir",
+    "/DWEBVIEW2_BOOTSTRAPPER=$WebView2Bootstrapper",
     $ScriptPath
 )
 & $Compiler @NsisArgs

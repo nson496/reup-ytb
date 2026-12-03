@@ -3,7 +3,7 @@
 # YouTube to TikTok 24/7 Monitor & Publisher
 # ==============================================================================
 param(
-    [string]$Version = "1.0.8",
+    [string]$Version = "1.0.9",
     [switch]$IncludeRuntime = $true,
     [string]$PythonRuntimeSource = ""
 )
@@ -46,6 +46,9 @@ Get-ChildItem -Path $StageDir -Filter "__pycache__" -Recurse -Directory | Remove
 Write-Host "[2/5] Copying startup scripts, updater, and templates..." -ForegroundColor Green
 $FilesToCopy = @(
     "start_windows.bat",
+    "desktop_app.py",
+    "desktop_server.py",
+    "start_desktop.bat",
     "run_windows.ps1",
     "updater.bat",
     "requirements.txt",
@@ -111,9 +114,20 @@ if ($IncludeRuntime) {
 
     $EmbedPythonExe = Join-Path $PythonTargetDir "python.exe"
 
+    # Ensure the desktop window host exists even when reusing an older runtime.
+    $PipTempDir = Join-Path $CacheDir "pip-temp"
+    $PipCacheDir = Join-Path $CacheDir "pip-cache"
+    New-Item -ItemType Directory -Force -Path $PipTempDir | Out-Null
+    New-Item -ItemType Directory -Force -Path $PipCacheDir | Out-Null
+    $env:TEMP = $PipTempDir
+    $env:TMP = $PipTempDir
+    $env:PIP_CACHE_DIR = $PipCacheDir
+    & $EmbedPythonExe -m pip install --no-warn-script-location "pywebview>=5.4"
+    if ($LASTEXITCODE -ne 0) { throw "Could not install pywebview into bundled Python runtime." }
+
     # Verify bundled Python imports
     Write-Host "      Verifying bundled Python dependencies..." -ForegroundColor DarkGray
-    & $EmbedPythonExe -c "import uvicorn, fastapi, sqlalchemy, yt_dlp, apscheduler, jwt, httpx, playwright, tzdata; print('      [PASS] Bundled Python environment verified!')"
+    & $EmbedPythonExe -c "import uvicorn, fastapi, sqlalchemy, yt_dlp, apscheduler, jwt, httpx, playwright, tzdata, webview; print('      [PASS] Bundled Python environment verified!')"
 
     # Bundle FFmpeg: removed in v1.0.2 as the pipeline downloads raw video without FFmpeg
     Write-Host "      [INFO] FFmpeg not needed in v1.0.2 (raw download & direct upload)." -ForegroundColor Cyan
@@ -122,13 +136,16 @@ else {
     Write-Host "[3/5] Skipping embedded runtime (-IncludeRuntime:$false)..." -ForegroundColor Yellow
 }
 
+Write-Host "Cloudflare Tunnel will be downloaded and checksum-verified on first desktop launch." -ForegroundColor Cyan
+
 # 5. Compress into ZIP archive
 Write-Host "[4/5] Compressing release package: $ZipOutput..." -ForegroundColor Green
 if (Test-Path $ZipOutput) {
     Remove-Item -Force $ZipOutput
 }
-
-Compress-Archive -Path "$StageDir\*" -DestinationPath $ZipOutput -CompressionLevel Optimal
+$ZipPython = if ($IncludeRuntime) { Join-Path $StageDir "python\python.exe" } else { (Get-Command python.exe -ErrorAction Stop).Source }
+& $ZipPython (Join-Path $ProjectRoot "tools\create_release_zip.py") $StageDir $ZipOutput
+if ($LASTEXITCODE -ne 0) { throw "Could not create the release ZIP archive." }
 
 # 6. Compute SHA-256 Checksum
 Write-Host "[5/5] Computing SHA-256 integrity checksum..." -ForegroundColor Green

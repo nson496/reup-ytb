@@ -32,14 +32,19 @@
 
 ## 📥 Tải về và cài đặt trên Windows
 
-### Cách 1: Tải bản đóng gói sẵn từ GitHub Releases (Khuyên dùng)
+### Cách 1: Cài ứng dụng Windows (Khuyên dùng)
+1. Tải `ReupYtb-Setup-vX.X.X.exe` từ [GitHub Releases](https://github.com/nson496/reup-ytb/releases/latest).
+2. Chạy bộ cài và mở **YouTube to TikTok 24/7** từ Desktop hoặc Start Menu.
+3. Ứng dụng tự mở cửa sổ riêng, tự chọn cổng còn trống, khởi chạy backend và Cloudflare Tunnel ở nền. Lần đầu mở, app tải `cloudflared` và xác minh SHA-256; không cần tự cài Cloudflare hay mở trình duyệt tới localhost.
+4. Đóng cửa sổ ứng dụng để dừng backend và tunnel. Cấu hình `.env`, cơ sở dữ liệu và video nằm cạnh ứng dụng và được giữ lại khi gỡ cài đặt.
+
+### Cách 2: Tải bản Portable
 1. Truy cập [GitHub Releases](https://github.com/nson496/reup-ytb/releases/latest).
 2. Tải file `reup-ytb-windows-vX.X.X.zip` và file kiểm tra `SHA256SUMS.txt`.
 3. Giải nén file ZIP vào một thư mục trên máy (ví dụ: `D:\ReupYTB` hoặc `C:\Apps\ReupYTB`).
-4. Nhấp đúp chuột vào file **`start_windows.bat`** để khởi chạy ứng dụng.
-5. Trình duyệt sẽ mở giao diện tại địa chỉ: **`http://127.0.0.1:8000`**.
+4. Nhấp đúp `start_desktop.bat` để mở cửa sổ app. `start_windows.bat` vẫn có thể dùng để chạy giao diện trong trình duyệt.
 
-### Cách 2: Chạy từ mã nguồn Git
+### Cách 3: Chạy từ mã nguồn Git
 Yêu cầu: Python 3.10+ đã cài trên Windows.
 ```powershell
 # Clone mã nguồn
@@ -57,7 +62,7 @@ python -m pip install -r requirements.txt
 
 ## 🌐 Hướng dẫn thiết lập Cloudflare Quick Tunnel cho WebSub
 
-Google Hub yêu cầu một địa chỉ HTTPS công khai để gửi thông báo video mới về máy bạn. Ứng dụng đã thiết kế riêng **Cổng 8001** để bạn sử dụng Cloudflare Tunnel an toàn:
+Google Hub yêu cầu một địa chỉ HTTPS công khai để gửi thông báo video mới về máy bạn. Bản cài Windows tự chạy Cloudflare Tunnel và cập nhật đăng ký WebSub. Các bước thủ công dưới đây chỉ dùng khi chạy từ mã nguồn hoặc bản web:
 
 1. Tải công cụ **`cloudflared`** miễn phí từ Cloudflare (nếu chưa có):
    ```powershell

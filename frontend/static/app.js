@@ -106,6 +106,14 @@ class App {
       if (!res.ok) return;
       const data = await res.json();
 
+      const managementAddress = `127.0.0.1:${window.location.port || "80"}`;
+      const addressBadge = document.getElementById("management-address");
+      const addressChip = document.getElementById("management-address-chip");
+      const websubPortChip = document.getElementById("websub-port-chip");
+      if (addressBadge) addressBadge.textContent = `● ${managementAddress}`;
+      if (addressChip) addressChip.textContent = managementAddress;
+      if (websubPortChip) websubPortChip.textContent = `${data.websub_port} (Cô lập)`;
+
       // Top Status Bar Updates
       const tunnelEl = document.getElementById("val-tunnel-status");
       const dotTunnel = document.getElementById("dot-tunnel");
