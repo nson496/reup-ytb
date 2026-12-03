@@ -9,6 +9,7 @@ from sqlalchemy import inspect, text
 _ADDITIVE_COLUMNS = {
     "channels": {
         "fast_path_enabled": "BOOLEAN NOT NULL DEFAULT 1",
+        "download_mode": "VARCHAR(40) NOT NULL DEFAULT 'direct_only'",
     },
     "videos": {
         "worker_started_at": "DATETIME NULL",

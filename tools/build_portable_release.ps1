@@ -3,8 +3,9 @@
 # YouTube to TikTok 24/7 Monitor & Publisher
 # ==============================================================================
 param(
-    [string]$Version = "1.0.5",
-    [switch]$IncludeRuntime = $true
+    [string]$Version = "1.0.6",
+    [switch]$IncludeRuntime = $true,
+    [string]$PythonRuntimeSource = ""
 )
 
 $ErrorActionPreference = "Stop"
@@ -71,32 +72,44 @@ if ($IncludeRuntime) {
     $PythonZipPath = Join-Path $CacheDir "python-3.11.9-embed-amd64.zip"
     $PythonTargetDir = Join-Path $StageDir "python"
 
-    if (-not (Test-Path $PythonZipPath)) {
-        Write-Host "      Downloading Python 3.11 embeddable archive..." -ForegroundColor DarkGray
-        curl.exe -s -L -o $PythonZipPath $PythonZipUrl
+    New-Item -ItemType Directory -Force -Path $PythonTargetDir | Out-Null
+    if ($PythonRuntimeSource) {
+        $RuntimeSourcePath = (Resolve-Path $PythonRuntimeSource).Path
+        if (-not (Test-Path (Join-Path $RuntimeSourcePath "python.exe"))) {
+            throw "Python runtime source does not contain python.exe: $RuntimeSourcePath"
+        }
+        Write-Host "      Reusing bundled Python runtime from $RuntimeSourcePath..." -ForegroundColor DarkGray
+        Copy-Item -Path (Join-Path $RuntimeSourcePath "*") -Destination $PythonTargetDir -Recurse -Force
+    }
+    else {
+        if (-not (Test-Path $PythonZipPath)) {
+            Write-Host "      Downloading Python 3.11 embeddable archive..." -ForegroundColor DarkGray
+            curl.exe -s -L -o $PythonZipPath $PythonZipUrl
+        }
+        Expand-Archive -Path $PythonZipPath -DestinationPath $PythonTargetDir -Force
+
+        # Install pip and dependencies
+        Write-Host "      Installing pip and requirements into bundled Python..." -ForegroundColor DarkGray
+        $GetPipUrl = "https://bootstrap.pypa.io/get-pip.py"
+        $GetPipPath = Join-Path $CacheDir "get-pip.py"
+        if (-not (Test-Path $GetPipPath)) {
+            curl.exe -s -L -o $GetPipPath $GetPipUrl
+        }
+
+        $EmbedPythonExe = Join-Path $PythonTargetDir "python.exe"
+        & $EmbedPythonExe $GetPipPath --no-warn-script-location
+        & $EmbedPythonExe -m pip install --no-warn-script-location -r (Join-Path $ProjectRoot "requirements.txt")
     }
 
-    New-Item -ItemType Directory -Force -Path $PythonTargetDir | Out-Null
-    Expand-Archive -Path $PythonZipPath -DestinationPath $PythonTargetDir -Force
-
-    # Configure python311._pth to support site-packages and pip
+    # Resolve the app's backend package from the package root when start_windows.bat
+    # launches the embedded interpreter with the package directory as its CWD.
     $PthFile = Join-Path $PythonTargetDir "python311._pth"
     if (Test-Path $PthFile) {
-        $pthContent = "python311.zip`n.`nLib\site-packages`nimport site`n"
+        $pthContent = "python311.zip`n.`n..`nLib\site-packages`nimport site`n"
         Set-Content -Path $PthFile -Value $pthContent -Encoding Ascii
     }
 
-    # Install pip and dependencies
-    Write-Host "      Installing pip and requirements into bundled Python..." -ForegroundColor DarkGray
-    $GetPipUrl = "https://bootstrap.pypa.io/get-pip.py"
-    $GetPipPath = Join-Path $CacheDir "get-pip.py"
-    if (-not (Test-Path $GetPipPath)) {
-        curl.exe -s -L -o $GetPipPath $GetPipUrl
-    }
-
     $EmbedPythonExe = Join-Path $PythonTargetDir "python.exe"
-    & $EmbedPythonExe $GetPipPath --no-warn-script-location
-    & $EmbedPythonExe -m pip install --no-warn-script-location -r (Join-Path $ProjectRoot "requirements.txt")
 
     # Verify bundled Python imports
     Write-Host "      Verifying bundled Python dependencies..." -ForegroundColor DarkGray

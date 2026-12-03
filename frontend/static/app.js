@@ -248,7 +248,15 @@ class App {
                 </div>
               </div>
             </td>
-            <td><code>${ch.channel_id}</code></td>
+            <td>
+              <code>${ch.channel_id}</code>
+              <div style="margin-top: 0.35rem;">
+                <select class="form-control" style="font-size: 0.72rem; padding: 0.2rem 0.35rem; height: auto;" onchange="app.updateChannelDownloadMode(${ch.id}, this.value)" title="Chế độ tải video của kênh">
+                  <option value="direct_only" ${(ch.download_mode || "direct_only") === "direct_only" ? "selected" : ""}>Không dùng FFmpeg</option>
+                  <option value="ffmpeg_merge_if_needed" ${ch.download_mode === "ffmpeg_merge_if_needed" ? "selected" : ""}>Ghép FFmpeg khi cần</option>
+                </select>
+              </div>
+            </td>
             <td>${Math.round(ch.polling_interval / 60)} phút</td>
             <td>${websubBadge}</td>
             <td>${apiBadge}</td>
@@ -364,6 +372,7 @@ class App {
 
       const intervalEl = document.getElementById("channel-interval");
       const postingModeEl = document.getElementById("channel-posting-mode");
+      const downloadModeEl = document.getElementById("channel-download-mode");
       const procModeEl = document.getElementById("channel-processing-mode");
       const clipStartEl = document.getElementById("channel-clip-start");
       const clipDurEl = document.getElementById("channel-clip-duration");
@@ -381,6 +390,7 @@ class App {
         rights_confirmed: true,
         polling_interval: intervalEl ? parseInt(intervalEl.value, 10) : 60,
         posting_mode: postingModeEl ? postingModeEl.value : "direct",
+        download_mode: downloadModeEl ? downloadModeEl.value : "direct_only",
         video_processing_mode: procModeEl ? procModeEl.value : "original",
         clip_start_seconds: clipStartEl ? parseFloat(clipStartEl.value || "0") : 0,
         clip_duration_seconds: clipDurEl ? parseFloat(clipDurEl.value || "60") : 60,
@@ -459,6 +469,24 @@ class App {
     } catch (e) {
       console.warn("Save profile links error:", e);
       return e.message || "Lỗi kết nối khi lưu profile";
+    }
+  }
+
+  async updateChannelDownloadMode(channelId, downloadMode) {
+    try {
+      const res = await this.fetchWithAuth(`/api/channels/${channelId}`, {
+        method: "PUT",
+        body: JSON.stringify({ download_mode: downloadMode })
+      });
+      if (!res.ok) {
+        const err = await res.json().catch(() => null);
+        throw new Error(this.formatApiError(err, "Không thể cập nhật chế độ tải"));
+      }
+      this.showToast("Đã cập nhật chế độ tải video cho kênh.", "success");
+      this.loadChannels(true);
+    } catch (e) {
+      this.showToast(e.message || "Lỗi cập nhật chế độ tải", "error");
+      this.loadChannels(true);
     }
   }
 
@@ -550,8 +578,14 @@ class App {
           case "ready": statusBadge = `<span class="badge badge-primary">Sẵn sàng đăng</span>`; break;
           case "uploading": statusBadge = `<span class="badge badge-warning">Đang upload</span>`; break;
           case "preparing_profile": statusBadge = `<span class="badge badge-warning">Đang mở TikTok</span>`; break;
-          case "file_selected": statusBadge = `<span class="badge badge-warning">Đã chọn file (chưa xác nhận đã đăng)</span>`; break;
+          case "upload_page_open": statusBadge = `<span class="badge badge-muted">Trang TikTok upload đã mở · chưa chọn file</span>`; break;
+          case "file_picker_opened": statusBadge = `<span class="badge badge-warning">Picker video đã mở · chưa chọn file</span>`; break;
+          case "composer_empty": statusBadge = `<span class="badge badge-muted">Composer mở · chưa có video</span>`; break;
+          case "file_selection_pending": statusBadge = `<span class="badge badge-warning">Đang chọn file · chưa xác minh</span>`; break;
+          case "file_selected": statusBadge = `<span class="badge badge-warning">Đã gửi file; chờ TikTok xác nhận upload</span>`; break;
           case "tiktok_processing": statusBadge = `<span class="badge badge-warning">TikTok đang xử lý file</span>`; break;
+          case "caption_confirmed": statusBadge = `<span class="badge badge-primary">Caption đã xác nhận nguyên văn</span>`; break;
+          case "upload_complete": statusBadge = `<span class="badge badge-primary">TikTok đã xử lý xong file</span>`; break;
           case "ready_to_publish": statusBadge = `<span class="badge badge-primary">Sẵn sàng đăng · chưa bấm</span>`; break;
           case "publish_clicking": statusBadge = `<span class="badge badge-warning">Đang chờ kết quả lần bấm</span>`; break;
           case "sent_pending_verification": statusBadge = `<span class="badge badge-warning">Đã bấm Đăng · chờ xác minh</span>`; break;
@@ -577,7 +611,7 @@ class App {
               <div style="display: flex; gap: 0.75rem; align-items: center;">
                 <img src="${v.thumbnail_url || ''}" style="width: 72px; height: 42px; object-fit: cover; border-radius: 4px; background: #000;">
                 <div>
-                  <div style="font-weight: 700; max-width: 320px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">${v.title}</div>
+                  <div style="font-weight: 700; max-width: 320px; white-space: pre; overflow: hidden; text-overflow: ellipsis;">${v.title}</div>
                   <div style="font-size: 0.75rem; color: var(--text-muted);">
                     <code>${v.youtube_video_id}</code> | <a href="${v.youtube_url}" target="_blank" style="color: var(--primary); text-decoration: none;">Xem link ↗</a>
                   </div>
@@ -609,6 +643,7 @@ class App {
 
       document.getElementById("detail-thumb").src = v.thumbnail_url || "";
       document.getElementById("detail-title").textContent = v.title;
+      document.getElementById("detail-title").style.whiteSpace = "pre-wrap";
       document.getElementById("detail-video-id").textContent = v.youtube_video_id;
       document.getElementById("detail-channel-title").textContent = v.channel_title || "";
       document.getElementById("detail-yt-link").href = v.youtube_url;
@@ -617,8 +652,13 @@ class App {
         detected: "Đã phát hiện", queued: "Đang chờ xử lý", downloading: "Đang tải video",
         downloaded: "Đã tải video", processing: "Đang xử lý video", ready: "Sẵn sàng gửi",
         waiting_profile: "Đang chờ GenLogin profile", waiting_login: "Cần kiểm tra profile",
-        uploading: "Đang gửi file", preparing_profile: "Đang mở TikTok", file_selected: "Đã chọn file (chưa xác nhận đã đăng)",
-        tiktok_processing: "TikTok đang xử lý file", ready_to_publish: "Sẵn sàng đăng · chưa bấm",
+        uploading: "Đang gửi file", preparing_profile: "Đang mở TikTok",
+        upload_page_open: "Trang TikTok upload đã mở · chưa chọn file",
+        file_picker_opened: "Picker video đã mở · chưa chọn file", composer_empty: "Composer mở · chưa có video",
+        file_selection_pending: "Đang chọn file · chưa xác minh",
+        file_selected: "Đã chọn file; chờ TikTok xác nhận đã nhận video",
+        tiktok_processing: "TikTok đang xử lý file", caption_confirmed: "Caption đã xác nhận nguyên văn",
+        upload_complete: "TikTok đã xử lý xong file", ready_to_publish: "Sẵn sàng đăng · chưa bấm",
         publish_clicking: "Đã ghi nhận ý định bấm · đang chờ xác minh", sent_pending_verification: "Đã bấm Đăng · đang chờ xác minh",
         published: "Đã xác minh bài công khai", needs_review: "Cần kiểm tra thủ công",
         dry_run: "Dry-Run · chưa gửi", failed: "Thất bại", skipped: "Đã bỏ qua"
@@ -696,8 +736,13 @@ class App {
     }
     const labels = {
       pending: "Đang chờ", retry: "Đã lên lịch thử lại", preparing_profile: "Đang chuẩn bị profile",
-      uploading: "Đang gửi file", preparing_profile: "Đang mở TikTok", file_selected: "Đã chọn file (chưa xác nhận đã đăng)",
-      tiktok_processing: "TikTok đang xử lý file", ready_to_publish: "Sẵn sàng đăng · chưa bấm",
+      uploading: "Đang gửi file", preparing_profile: "Đang mở TikTok",
+      upload_page_open: "Trang TikTok upload đã mở · chưa chọn file",
+      file_picker_opened: "Picker video đã mở · chưa chọn file", composer_empty: "Composer mở · chưa có video",
+      file_selection_pending: "Đang chọn file · chưa xác minh",
+      file_selected: "Đã chọn file; chờ TikTok xác nhận đã nhận video",
+      tiktok_processing: "TikTok đang xử lý file", caption_confirmed: "Caption đã xác nhận nguyên văn",
+      upload_complete: "TikTok đã xử lý xong file", ready_to_publish: "Sẵn sàng đăng · chưa bấm",
       publish_clicking: "Đang xác định kết quả lần bấm", sent_pending_verification: "Đã bấm Đăng · chờ xác minh",
       published: "Đã xác minh công khai", manual_review: "Cần kiểm tra thủ công",
       needs_review: "Cần kiểm tra thủ công", needs_login: "Cần kiểm tra profile",
@@ -737,10 +782,28 @@ class App {
       }
       if (["manual_review", "needs_review", "failed", "needs_login"].includes(delivery.status) &&
           !delivery.post_clicked_at && !delivery.publish_intent_at) {
+        const canStartFreshUpload = Boolean(
+          delivery.file_selection_attempted || delivery.file_injected_at || delivery.composer_conflict
+        );
         const retry = document.createElement("button"); retry.className = "btn btn-secondary btn-sm";
-        retry.style.marginTop = ".3rem"; retry.textContent = "Thử lại profile sau khi đã kiểm tra";
-        retry.onclick = () => this.retryDelivery(video.id, delivery.id, Boolean(delivery.file_injected_at));
+        retry.style.marginTop = ".3rem";
+        retry.textContent = (delivery.file_selection_attempted || delivery.file_injected_at)
+          ? "Kiểm tra composer TikTok hiện tại" : "Thử lại profile";
+        retry.onclick = () => this.retryDelivery(video.id, delivery.id, false);
         card.append(retry);
+        if (canStartFreshUpload) {
+          const restart = document.createElement("button"); restart.className = "btn btn-secondary btn-sm";
+          restart.style.marginTop = ".3rem";
+          restart.textContent = delivery.composer_conflict && !delivery.file_selection_attempted && !delivery.file_injected_at
+            ? "Composer đã trống · gửi video này" : "Tôi đã kiểm tra và dọn composer · chọn file mới";
+          restart.title = "Chỉ bấm sau khi đã mở GenLogin, xóa media cũ và xác nhận TikTok composer đang trống.";
+          restart.onclick = () => {
+            const warning = "Hãy mở profile GenLogin và xác nhận TikTok composer đã trống, không còn video hoặc upload cũ. " +
+              "Sau khi xác nhận, ứng dụng sẽ gửi lại file của job này; nếu kênh dùng đăng trực tiếp và đăng thật đang bật, luồng có thể tự bấm Đăng. Tiếp tục?";
+            if (window.confirm(warning)) this.retryDelivery(video.id, delivery.id, true);
+          };
+          card.append(restart);
+        }
       }
       container.append(card);
     }
@@ -759,12 +822,7 @@ class App {
     } catch (e) { this.showToast("Không thể gửi link xác minh", "error"); }
   }
 
-  async retryDelivery(videoId, deliveryId, hadFileSelected) {
-    let confirmedClear = false;
-    if (hadFileSelected) {
-      confirmedClear = window.confirm("Hãy kiểm tra profile TikTok và xóa/đóng phiên upload cũ nếu còn. Xác nhận profile không có bài đang xử lý và không có bài đã đăng cho video này?");
-      if (!confirmedClear) return;
-    }
+  async retryDelivery(videoId, deliveryId, confirmedClear = false) {
     try {
       const res = await this.fetchWithAuth(`/api/videos/${videoId}/deliveries/${deliveryId}/retry`, {
         method: "POST", body: JSON.stringify({ confirmed_clear: confirmedClear })

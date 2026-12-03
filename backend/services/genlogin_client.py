@@ -1,6 +1,7 @@
 """GenLogin Local API adapter. Reads the installed API schema before selecting routes."""
 import asyncio
 import logging
+import os
 import re
 import time
 from urllib.parse import quote, urlparse, urlunsplit
@@ -12,6 +13,15 @@ from backend.core.config import settings
 logger = logging.getLogger(__name__)
 _MONOTONIC = time.monotonic
 _ASYNC_SLEEP = asyncio.sleep
+TIKTOK_STUDIO_UPLOAD_URL = "https://www.tiktok.com/tiktokstudio/upload"
+
+
+class TikTokVideoPickerNotFound(RuntimeError):
+    """No TikTok video-specific input or picker could be identified safely."""
+
+
+class TikTokVideoPickerAmbiguous(RuntimeError):
+    """More than one TikTok video input is present; selecting one would be unsafe."""
 
 
 class GenLoginProfileDiscoveryError(RuntimeError):
@@ -294,18 +304,195 @@ class GenLoginClient:
             "captcha", "security verification", "verify it's you", "verify you are human",
             "confirm it's you", "robot check", "xác minh bảo mật", "xác minh danh tính"))
 
-    @staticmethod
-    async def _find_video_input(page, timeout=60000):
-        video_inputs = page.locator('input[type="file"][accept*="video"]')
+    @classmethod
+    async def _tiktok_gate_state(cls, page):
+        """Return a safe gate category without recording page content or credentials."""
+        parsed = urlparse(page.url)
+        path = parsed.path.lower()
+        if any(marker in path for marker in ("/login", "/signup", "/passport/login")):
+            return "needs_login"
+        if re.search(r"/(?:captcha|verify|challenge)(?:/|$)", path):
+            return "challenge"
+        if await cls._has_protection_interstitial(page):
+            return "challenge"
         try:
-            await video_inputs.first.wait_for(state="attached", timeout=timeout)
-            return video_inputs.first
+            password_fields = await page.locator('input[type="password"]').count()
+            login_buttons = page.get_by_role(
+                "button", name=re.compile(r"^(log\s*in|sign\s*in|đăng nhập)$", re.I)
+            )
+            if password_fields and await login_buttons.count():
+                return "needs_login"
         except Exception:
-            all_inputs = page.locator('input[type="file"]')
-            if await all_inputs.count() != 1:
-                raise RuntimeError("Không nhận diện được duy nhất ô file video.")
-            await all_inputs.first.wait_for(state="attached", timeout=timeout)
-            return all_inputs.first
+            pass
+        return None
+
+    @staticmethod
+    def _accepts_video_file(accept):
+        """Recognize TikTok video MIME accepts and explicit video extensions."""
+        video_extensions = {
+            ".mp4", ".mov", ".m4v", ".webm", ".mpeg", ".mpg", ".mkv", ".avi", ".3gp",
+        }
+        tokens = [token.strip().casefold() for token in (accept or "").split(",") if token.strip()]
+        return any(token == "video/*" or token.startswith("video/") or token in video_extensions
+                   for token in tokens)
+
+    @classmethod
+    async def _file_input_diagnostics(cls, page):
+        """Return non-sensitive metadata only; never inspect selected file contents."""
+        inputs = page.locator('input[type="file"]')
+        rows = []
+        for index in range(await inputs.count()):
+            item = inputs.nth(index)
+            try:
+                accept = (await item.get_attribute("accept")) or ""
+                visible = await item.is_visible()
+                enabled = await item.is_enabled()
+            except Exception:
+                continue
+            rows.append({"index": index, "accept": accept[:100], "visible": visible, "enabled": enabled})
+        return rows
+
+    @classmethod
+    async def _safe_tiktok_page_diagnostics(cls, page, gate_state=None):
+        """Capture upload-page metadata without query strings, media names, or account text."""
+        parsed = urlparse(page.url)
+        path = parsed.path.rstrip("/").lower()
+        safe_path = path if path in {"/upload", "/tiktokstudio/upload"} else "other_tiktok_path"
+        try:
+            page_title = (await page.title()).strip().casefold()
+        except Exception:
+            page_title = ""
+        safe_title = ("TikTok Studio" if page_title == "tiktok studio" else
+                      "TikTok" if page_title == "tiktok" else "nonstandard_or_unavailable")
+        inputs = await cls._file_input_diagnostics(page)
+        return {
+            "url_path": safe_path,
+            "page_title": safe_title,
+            "login_state": gate_state or "no_gate_detected",
+            "file_input_count": len(inputs),
+            "file_inputs": [
+                {"accept": row["accept"], "visible": row["visible"], "enabled": row["enabled"]}
+                for row in inputs
+            ],
+        }
+
+    @classmethod
+    async def _find_video_input(cls, page, timeout=60000):
+        deadline = _MONOTONIC() + max(0, timeout) / 1000
+        diagnostics = []
+        while True:
+            inputs = page.locator('input[type="file"]')
+            video_inputs = []
+            diagnostics = await cls._file_input_diagnostics(page)
+            for item in diagnostics:
+                if cls._accepts_video_file(item["accept"]) and item["enabled"]:
+                    video_inputs.append(inputs.nth(item["index"]))
+            if len(video_inputs) > 1:
+                raise TikTokVideoPickerAmbiguous(
+                    "TikTok có nhiều input nhận video; không thể chọn an toàn."
+                )
+            if video_inputs:
+                # Hidden but attached/enabled video inputs are supported by Playwright.
+                return video_inputs[0]
+            remaining = deadline - _MONOTONIC()
+            if remaining <= 0:
+                summary = ", ".join(
+                    f"accept={row['accept'] or '(trống)'}/visible={row['visible']}/enabled={row['enabled']}"
+                    for row in diagnostics
+                ) or "không có input[type=file]"
+                raise TikTokVideoPickerNotFound(
+                    f"Không tìm thấy input dành cho video sau khi chờ; {summary}."
+                )
+            await _ASYNC_SLEEP(min(0.25, remaining))
+
+    @staticmethod
+    def _video_picker_button_name():
+        # TikTok Studio's observed upload button is "Select video". Exclude the
+        # generic "Upload" control, which is not evidence of a video picker.
+        return re.compile(
+            r"^(select|choose|browse)\s+(?:a\s+)?video$|^upload\s+video$|^(chọn|tải)\s+video$",
+            re.I,
+        )
+
+    @classmethod
+    async def _video_picker_trigger(cls, page):
+        button_candidates = page.get_by_role("button", name=cls._video_picker_button_name())
+        buttons = []
+        for index in range(await button_candidates.count()):
+            button = button_candidates.nth(index)
+            if await button.is_visible() and await button.is_enabled():
+                buttons.append(button)
+        if len(buttons) > 1:
+            raise TikTokVideoPickerAmbiguous("Có nhiều nút chọn video; dừng để tránh chọn nhầm.")
+        if buttons:
+            return buttons[0]
+
+        # Some Studio layouts use a visible label instead of a button. Only
+        # accept a label whose complete text names a video picker.
+        labels = page.locator("label")
+        label_matches = []
+        name = cls._video_picker_button_name()
+        for index in range(await labels.count()):
+            label = labels.nth(index)
+            try:
+                text = (await label.inner_text()).strip()
+                if name.fullmatch(text) and await label.is_visible() and await label.is_enabled():
+                    label_matches.append(label)
+            except Exception:
+                continue
+        if len(label_matches) > 1:
+            raise TikTokVideoPickerAmbiguous("Có nhiều nhãn chọn video; dừng để tránh chọn nhầm.")
+        return label_matches[0] if label_matches else None
+
+    @classmethod
+    async def _set_job_video_file(cls, page, file_path, file_input, on_picker_opened=None):
+        # TikTok Studio exposes an enabled hidden input alongside its visible
+        # "Select video" control. Prefer the real UI path in that case so the
+        # site's React upload flow receives the file-chooser event. Directly
+        # assigning the hidden input can appear successful to Playwright while
+        # Studio never starts its upload state machine.
+        if file_input is not None and await file_input.is_visible():
+            await file_input.set_input_files(file_path)
+            return file_input, "playwright_set_input_files"
+
+        trigger = await cls._video_picker_trigger(page)
+        if trigger is None and file_input is not None:
+            # Some localized/variant layouts have no identifiable button. The
+            # attached enabled video input remains a safe, single fallback.
+            await file_input.set_input_files(file_path)
+            return file_input, "playwright_set_input_files_hidden_fallback"
+        if trigger is None:
+            details = await cls._file_input_diagnostics(page)
+            summary = ", ".join(
+                f"accept={row['accept'] or '(trống)'}/visible={row['visible']}/enabled={row['enabled']}"
+                for row in details
+            ) or "không có input[type=file]"
+            raise TikTokVideoPickerNotFound(
+                f"Không tìm thấy input video hoặc nút/nhãn chọn video; {summary}."
+            )
+
+        try:
+            async with page.expect_file_chooser(timeout=5000) as chooser_info:
+                await trigger.click()
+            chooser = await chooser_info.value
+            if on_picker_opened:
+                on_picker_opened()
+            await chooser.set_files(file_path)
+            return chooser.element, "playwright_file_chooser"
+        except Exception as exc:
+            # Some Studio versions attach their hidden input only after the
+            # button click instead of raising a native chooser event. In that
+            # case, use the exact existing/new video input once. Never perform
+            # both chooser.set_files and set_input_files for the same job.
+            if type(exc).__name__ not in {"TimeoutError", "TimeoutErrorImpl"}:
+                raise
+            late_input = file_input
+            if late_input is None:
+                late_input = await cls._find_video_input(page, timeout=1500)
+            if on_picker_opened:
+                on_picker_opened()
+            await late_input.set_input_files(file_path)
+            return late_input, "playwright_set_input_files_after_picker"
 
     @staticmethod
     async def _upload_surface(page):
@@ -313,7 +500,7 @@ class GenLoginClient:
         return main.first if await main.count() == 1 else page
 
     @staticmethod
-    async def _caption_box(surface):
+    def _caption_candidates(surface):
         # TikTok's upload caption uses Draft.js in the current UI. Only consider
         # caption-specific editors; never pick an unrelated comment/search textarea.
         selector = (
@@ -321,28 +508,51 @@ class GenLoginClient:
             '.DraftEditor-root [contenteditable="true"], '
             '.public-DraftEditor-content[contenteditable="true"], '
             '[data-testid*="caption" i] [contenteditable="true"], '
+            '[data-e2e*="caption" i] [contenteditable="true"], '
+            '[data-e2e*="description" i] [contenteditable="true"], '
             '[contenteditable="true"][aria-label*="caption" i], '
+            '[contenteditable="true"][aria-label*="describe your video" i], '
+            '[contenteditable="true"][aria-label*="video description" i], '
             '[contenteditable="true"][data-placeholder*="caption" i], '
+            '[contenteditable="true"][data-placeholder*="describe your video" i], '
+            '[contenteditable="true"][data-placeholder*="video description" i], '
+            '[contenteditable="true"][data-placeholder*="mô tả video" i], '
             '.caption-editor textarea, '
             'textarea[aria-label*="caption" i], textarea[placeholder*="caption" i], '
+            'textarea[placeholder*="describe your video" i], '
+            'textarea[placeholder*="video description" i], '
             'textarea[name*="caption" i]'
         )
-        candidates = surface.locator(selector)
+        return surface.locator(selector)
+
+    @classmethod
+    async def _caption_box(cls, surface):
+        candidates = cls._caption_candidates(surface)
         if await candidates.count() != 1:
             return None
         candidate = candidates.first
         return candidate if await candidate.is_visible() else None
 
-    async def _fill_caption(self, caption_box, caption, surface):
+    @classmethod
+    async def _caption_editor_visible(cls, surface):
+        candidates = cls._caption_candidates(surface)
+        for index in range(await candidates.count()):
+            if await candidates.nth(index).is_visible():
+                return True
+        return False
+
+    async def _fill_caption(self, caption_box, caption, page):
         await caption_box.click()
         focused = await caption_box.evaluate(
             "el => document.activeElement === el || el.contains(document.activeElement)"
         )
         if not focused:
             raise RuntimeError("Không xác nhận được focus đang ở đúng ô caption TikTok; đã dừng trước khi nhập.")
-        await surface.page.keyboard.press('ControlOrMeta+A')
-        await surface.page.keyboard.press('Backspace')
-        await surface.page.keyboard.insert_text(caption)
+        # Keyboard belongs to the Playwright Page. The upload surface may be a
+        # Locator (which does not expose a `.page` attribute in Playwright).
+        await page.keyboard.press('ControlOrMeta+A')
+        await page.keyboard.press('Backspace')
+        await page.keyboard.insert_text(caption)
         current = await self._locator_value(caption_box)
         if current != caption:
             raise RuntimeError("Caption TikTok không khớp nguyên văn sau khi nhập; đã dừng trước khi bấm Đăng.")
@@ -354,14 +564,162 @@ class GenLoginClient:
 
     @staticmethod
     async def _processing_visible(surface):
-        candidates = [surface.locator('[role="progressbar"]'), surface.locator('[aria-busy="true"]'),
-                      surface.locator('[data-testid*="progress"]'),
-                      surface.get_by_text(re.compile(r"(uploading|processing video|upload in progress|đang tải lên|đang xử lý video)", re.I))]
+        # Generic page-level busy/progress indicators can belong to unrelated
+        # TikTok UI. Only count indicators inside an upload/media container.
+        upload_scope = (
+            "[data-testid*='upload-progress' i], [data-e2e*='upload-progress' i], "
+            "[data-testid*='video-preview' i], [data-testid*='upload-preview' i], "
+            "[data-e2e*='video-upload' i], [class*='upload-progress' i], "
+            "[class*='upload-video-card' i], [class*='video-preview' i], [class*='file-card' i]"
+        )
+        upload_scope_js = upload_scope.replace("'", "\\'")
+        candidates = [
+            surface.locator(f"{upload_scope} [role='progressbar'], {upload_scope}[role='progressbar']"),
+            surface.locator(f"{upload_scope} [aria-busy='true'], {upload_scope}[aria-busy='true']"),
+            surface.locator(f"{upload_scope} [data-testid*='progress' i], {upload_scope}[data-testid*='progress' i]"),
+            surface.locator(f"{upload_scope} [class*='progress' i], {upload_scope}[class*='progress' i]"),
+            surface.get_by_text(re.compile(r"(uploading|processing video|upload in progress|đang tải lên|đang xử lý video)", re.I)),
+        ]
         for locator in candidates:
             for index in range(await locator.count()):
-                if await locator.nth(index).is_visible():
-                    return True
+                item = locator.nth(index)
+                if not await item.is_visible():
+                    continue
+                try:
+                    if await item.evaluate(
+                        f"el => Boolean(el.closest('{upload_scope_js}'))"
+                    ):
+                        return True
+                except Exception:
+                    # Explicit upload-scoped selectors above are sufficient even
+                    # when a detached indicator cannot be inspected again.
+                    if locator is not candidates[-1]:
+                        return True
         return False
+
+    @staticmethod
+    async def _selected_file_identity(file_input):
+        """Read the selected file's browser name and size without retaining its path."""
+        try:
+            return await file_input.evaluate(
+                """el => {
+                    const file = el.files && el.files.length === 1 ? el.files[0] : null;
+                    return file ? {name: file.name, size: file.size} : null;
+                }"""
+            )
+        except Exception:
+            # TikTok can remove its input as soon as the change event is handled.
+            return None
+
+    @staticmethod
+    async def _selected_file_count(file_input):
+        if file_input is None:
+            return 0
+        try:
+            return await file_input.evaluate("el => el.files ? el.files.length : 0")
+        except Exception:
+            return None
+
+    @staticmethod
+    def _expected_file_identity(file_path):
+        return {"name": os.path.basename(file_path), "size": os.path.getsize(file_path)}
+
+    @staticmethod
+    def _identity_matches(candidate, expected):
+        return bool(candidate and expected and
+                    candidate.get("name", "").casefold() == expected["name"].casefold() and
+                    int(candidate.get("size", -1)) == expected["size"])
+
+    @classmethod
+    async def _media_card_matches_file(cls, surface, expected):
+        """Only treat a TikTok media/file card as job media when its filename matches."""
+        selectors = (
+            "[data-file-name], [data-filename], [data-testid*='file' i], "
+            "[data-testid*='video-preview' i], [data-testid*='upload-preview' i], "
+            "[class*='upload-video-card' i], [class*='video-preview' i], [class*='file-card' i]"
+        )
+        candidates = surface.locator(selectors)
+        expected_name = re.compile(
+            rf"(?<![a-z0-9_.-]){re.escape(expected['name'].casefold())}(?![a-z0-9_.-])"
+        )
+        for index in range(await candidates.count()):
+            item = candidates.nth(index)
+            try:
+                if not await item.is_visible():
+                    continue
+                details = await item.evaluate("""el => ({
+                    name: el.getAttribute('data-file-name') || el.getAttribute('data-filename') || '',
+                    label: el.getAttribute('aria-label') || '',
+                    title: el.getAttribute('title') || '',
+                    text: el.innerText || ''
+                })""")
+                visible_text = " ".join(str(value or "") for value in details.values()).casefold()
+                if expected_name.search(visible_text):
+                    return True
+            except Exception:
+                continue
+        return False
+
+    @staticmethod
+    async def _visible_file_upload_state(page, expected):
+        """Read TikTok's visible filename/status pair without logging page text."""
+        try:
+            # The uploaded filename/status card can sit outside role=main in
+            # some TikTok Studio layouts, so read the whole visible page text.
+            page_text = await page.locator("body").inner_text(timeout=1000)
+        except Exception:
+            return None
+        expected_name = expected.get("name", "")
+        if not expected_name:
+            return None
+        name_start = page_text.casefold().find(expected_name.casefold())
+        if name_start < 0:
+            return None
+        # Status text should be adjacent to this exact job filename; unrelated
+        # page copy must not count as upload progress.
+        nearby = page_text[max(0, name_start - 160):name_start + len(expected_name) + 160]
+        if re.search(r"\b(uploaded|đã tải lên)\b", nearby, re.I):
+            return "uploaded"
+        if re.search(r"\b(uploading|processing|đang tải lên|đang xử lý)\b", nearby, re.I):
+            return "processing"
+        return None
+
+    @staticmethod
+    async def _has_media_preview(surface):
+        """Detect media in TikTok's upload UI, excluding unrelated site videos/promos."""
+        for selector in (
+            "[data-testid*='video-preview' i]",
+            "[data-testid*='upload-preview' i]",
+            "[class*='upload-video-card' i]",
+            "[class*='video-preview' i]",
+            "[class*='file-card' i]",
+            # TikTok Studio commonly renders the selected local clip with a
+            # blob: URL. This is stronger evidence than an arbitrary <video>
+            # element (which can be a marketing/promo asset elsewhere on page).
+            "video[src^='blob:']",
+            "video source[src^='blob:']",
+        ):
+            candidates = surface.locator(selector)
+            for index in range(await candidates.count()):
+                try:
+                    if await candidates.nth(index).is_visible():
+                        return True
+                except Exception:
+                    continue
+        return False
+
+    @classmethod
+    async def _has_upload_composer(cls, page):
+        """Detect a TikTok upload surface for tab routing; this is not media evidence."""
+        try:
+            surface = await cls._upload_surface(page)
+            if cls._is_tiktok_upload_page(page) or await cls._caption_editor_visible(surface):
+                return True
+            if await cls._processing_visible(surface) or await cls._has_media_preview(surface):
+                return True
+            return False
+        except Exception:
+            return False
 
     @staticmethod
     async def _post_button(surface):
@@ -383,27 +741,45 @@ class GenLoginClient:
         return None
 
     @staticmethod
+    def _is_tiktok_domain(hostname):
+        hostname = (hostname or "").casefold().rstrip(".")
+        return hostname == "tiktok.com" or hostname.endswith(".tiktok.com")
+
+    @staticmethod
     def _is_tiktok_upload_page(page):
         parsed = urlparse(page.url)
         return (parsed.hostname in {"www.tiktok.com", "tiktok.com", "m.tiktok.com"}
-                and parsed.path.rstrip("/").lower() == "/upload")
+                and parsed.path.rstrip("/").lower() in {"/upload", "/tiktokstudio/upload"})
 
     @classmethod
-    async def _open_tiktok_upload_page(cls, browser):
+    async def _open_tiktok_upload_page(cls, browser, *, allow_navigation=True):
         if not browser.contexts:
             raise RuntimeError("GenLogin profile đã chạy nhưng chưa có browser context.")
         context = browser.contexts[0]
         pages = list(context.pages)
-        page = next((candidate for candidate in pages if cls._is_tiktok_upload_page(candidate)), None)
+        tiktok_pages = [candidate for candidate in pages
+                        if cls._is_tiktok_domain(urlparse(candidate.url).hostname)]
+        page = None
+        for candidate in tiktok_pages:
+            if await cls._has_upload_composer(candidate):
+                page = candidate
+                break
         if page is None:
-            page = next((candidate for candidate in pages
-                         if urlparse(candidate.url).hostname in {"www.tiktok.com", "tiktok.com", "m.tiktok.com"}), None)
-        if page is None:
+            page = next((candidate for candidate in tiktok_pages if cls._is_tiktok_upload_page(candidate)), None)
+        if page is None and tiktok_pages:
+            page = tiktok_pages[0]
+        if page is None and allow_navigation:
             page = await context.new_page()
-        if not cls._is_tiktok_upload_page(page):
-            await page.goto("https://www.tiktok.com/upload", wait_until="domcontentloaded", timeout=30000)
-        if not cls._is_tiktok_upload_page(page):
-            raise RuntimeError("TikTok chuyển hướng khỏi /upload; không xác nhận được đúng trang upload.")
+        if page is None:
+            return None
+        # Never navigate away from a login or security challenge page.
+        if await cls._tiktok_gate_state(page):
+            await page.bring_to_front()
+            return page
+        if not cls._is_tiktok_upload_page(page) and not await cls._has_upload_composer(page) and allow_navigation:
+            await page.goto(TIKTOK_STUDIO_UPLOAD_URL, wait_until="domcontentloaded", timeout=30000)
+        if not cls._is_tiktok_upload_page(page) and not await cls._has_upload_composer(page) and allow_navigation:
+            raise RuntimeError("TikTok chuyển hướng khỏi trang TikTok Studio upload; không xác nhận được đúng trang.")
         await page.bring_to_front()
         return page
 
@@ -416,18 +792,52 @@ class GenLoginClient:
         async with async_playwright() as p:
             browser = await self._connect_to_profile(p, profile_id)
             page = await self._open_tiktok_upload_page(browser)
-            if await self._has_protection_interstitial(page):
-                return {"status": "manual_review", "message": "TikTok yêu cầu CAPTCHA hoặc xác minh bảo mật; cần người dùng xử lý thủ công."}
+            gate = await self._tiktok_gate_state(page)
+            diagnostics = await self._safe_tiktok_page_diagnostics(page, gate)
+            if gate == "challenge":
+                return {"status": "manual_review", "stage": "profile", "reason": gate,
+                        "message": "TikTok yêu cầu CAPTCHA hoặc xác minh bảo mật; cần người dùng xử lý thủ công.",
+                        "diagnostics": diagnostics}
+            if gate == "needs_login":
+                return {"status": "manual_review", "stage": "profile", "reason": gate,
+                        "message": "TikTok chưa đăng nhập; cần người dùng đăng nhập thủ công trước khi chọn video.",
+                        "diagnostics": diagnostics}
+            surface = await self._upload_surface(page)
+            if await self._processing_visible(surface) or await self._has_media_preview(surface):
+                return {"status": "ready", "stage": "media_present", "media_status": "unverified",
+                        "message": "Đã thấy media/tiến trình trong composer TikTok; file job chưa được xác minh.",
+                        "diagnostics": diagnostics}
             try:
-                await self._find_video_input(page, timeout=60000)
-            except Exception as exc:
-                return {"status": "manual_review", "message": f"Không tìm thấy ô chọn video trên trang TikTok upload ({type(exc).__name__}); kiểm tra đăng nhập hoặc giao diện profile."}
-            return {"status": "ready", "message": "Profile đang mở và tab TikTok upload đã sẵn sàng."}
+                await self._find_video_input(page, timeout=12000)
+            except TikTokVideoPickerNotFound:
+                try:
+                    trigger = await self._video_picker_trigger(page)
+                except TikTokVideoPickerAmbiguous as exc:
+                    return {"status": "manual_review", "stage": "picker", "reason": "picker_ambiguous",
+                            "message": str(exc)}
+                if trigger is None:
+                    return {"status": "manual_review", "stage": "picker", "reason": "picker_not_found",
+                            "message": "TikTok upload mở nhưng chưa tìm thấy input hoặc nút chọn video; chưa chọn file.",
+                            "diagnostics": diagnostics}
+                return {"status": "ready", "stage": "picker_available",
+                        "message": "Composer TikTok đang mở; đã nhận diện nút chọn video, chưa chọn file.",
+                        "diagnostics": diagnostics}
+            except TikTokVideoPickerAmbiguous as exc:
+                return {"status": "manual_review", "stage": "picker", "reason": "picker_ambiguous",
+                        "message": str(exc), "diagnostics": diagnostics}
+            return {"status": "ready", "stage": "picker_available",
+                    "message": "Composer TikTok đang mở; đã nhận diện input video, chưa chọn file.",
+                    "diagnostics": diagnostics}
 
     async def upload_to_tiktok(self, profile_id: str, file_path: str, caption: str,
                                on_post_clicked=None, on_file_injected=None, on_post_ready=None,
                                on_tiktok_processing=None, on_upload_ready=None,
-                               on_publish_intent=None, allow_post_click=True):
+                               on_publish_intent=None, allow_post_click=True,
+                               on_upload_resumed=None, on_caption_confirmed=None,
+                               on_upload_complete=None, resume_existing_upload=False,
+                               on_composer_empty=None, on_file_selection_started=None,
+                               on_file_picker_opened=None, on_upload_page_opened=None,
+                               on_file_selection_method=None, on_upload_context=None):
         """Select one file, verify TikTok processing and caption, and click at most once."""
         if settings.EFFECTIVE_DRY_RUN:
             return {"status": "dry_run", "message": "Dry-Run đang bật; GenLogin không được mở và nút Đăng không được bấm."}
@@ -438,66 +848,223 @@ class GenLoginClient:
         async with async_playwright() as p:
             browser = await self._connect_to_profile(p, profile_id)
             try:
-                page = await self._open_tiktok_upload_page(browser)
-                if await self._has_protection_interstitial(page):
-                    return {"status": "manual_review", "message": "TikTok yêu cầu CAPTCHA hoặc xác minh bảo mật; không tự động tiếp tục."}
-                surface = await self._upload_surface(page)
-                try:
-                    file_input = await self._find_video_input(page, timeout=60000)
-                except Exception:
-                    return {"status": "manual_review", "message": "Không nhận diện được ô chọn video; kiểm tra đăng nhập và giao diện TikTok."}
-                if await file_input.evaluate("el => Boolean(el.files && el.files.length)"):
-                    return {"status": "manual_review", "message": "Trang TikTok đã có file được chọn; không chọn file lần nữa."}
-                await file_input.set_input_files(file_path)
+                page = await self._open_tiktok_upload_page(browser, allow_navigation=not resume_existing_upload)
+                if page is None:
+                    return {"status": "manual_review", "stage": "upload",
+                        "message": "Attempt trước đã gửi file nhưng không tìm thấy tab TikTok hiện tại; dừng để kiểm tra, không gửi file lần nữa."}
+                gate = await self._tiktok_gate_state(page)
+                diagnostics = await self._safe_tiktok_page_diagnostics(page, gate)
+                if on_upload_context:
+                    on_upload_context(diagnostics)
+                if gate == "challenge":
+                    return {"status": "manual_review", "stage": "profile", "reason": gate,
+                            "message": "TikTok yêu cầu CAPTCHA hoặc xác minh bảo mật; không tự động tiếp tục."}
+                if gate == "needs_login":
+                    return {"status": "manual_review", "stage": "profile", "reason": gate,
+                            "message": "TikTok chưa đăng nhập; cần người dùng đăng nhập thủ công trước khi chọn video."}
                 from datetime import datetime, timezone
-                selected_at = datetime.now(timezone.utc)
-                if on_file_injected:
-                    on_file_injected(selected_at)
-                selected_info = await file_input.evaluate("el => ({name: el.files?.[0]?.name || '', size: el.files?.[0]?.size || 0})")
-                if not selected_info.get("size"):
-                    return {"status": "manual_review", "message": "TikTok chưa xác nhận file đã được chọn; cần kiểm tra profile."}
-                if on_tiktok_processing:
-                    on_tiktok_processing(datetime.now(timezone.utc))
+                if on_upload_page_opened:
+                    on_upload_page_opened(datetime.now(timezone.utc))
+                surface = await self._upload_surface(page)
+
+                expected_file = self._expected_file_identity(file_path)
+                processing_reported = False
+                tik_tok_media_confirmed = False
+                file_upload_state = await self._visible_file_upload_state(page, expected_file)
+                media_name_matches = (await self._media_card_matches_file(surface, expected_file) or
+                                      file_upload_state in {"processing", "uploaded"})
+                if resume_existing_upload:
+                    # A previous attempt is never permission to select again. Require
+                    # current TikTok evidence tied to this exact job file.
+                    file_input = None
+                    try:
+                        file_input = await self._find_video_input(page, timeout=1000)
+                    except TikTokVideoPickerNotFound:
+                        pass
+                    except TikTokVideoPickerAmbiguous as exc:
+                        return {"status": "manual_review", "stage": "picker", "reason": "picker_ambiguous",
+                            "message": str(exc)}
+                    input_identity = await self._selected_file_identity(file_input) if file_input else None
+                    input_matches = self._identity_matches(input_identity, expected_file)
+                    if not (input_matches or media_name_matches):
+                        return {"status": "manual_review", "stage": "upload",
+                            "message": "Chưa xác minh TikTok nhận đúng video của job hiện tại; composer hoặc caption editor không đủ bằng chứng. Dừng và không chọn/gửi lại file."}
+                    # An exact input selection proves the browser has the job file,
+                    # but only a TikTok preview/card or progress state proves receipt.
+                    tik_tok_media_confirmed = media_name_matches
+                    if on_upload_resumed:
+                        # This callback only records the selected-file milestone. It
+                        # does not claim TikTok has received or finished processing it.
+                        on_upload_resumed(datetime.now(timezone.utc))
+                    processing_reported = await self._processing_visible(surface)
+                    if processing_reported and on_tiktok_processing:
+                        on_tiktok_processing(datetime.now(timezone.utc))
+                else:
+                    # Existing TikTok media that cannot be tied to this job must not be
+                    # overwritten. An empty /upload composer may receive the job file.
+                    has_preview = await self._has_media_preview(surface)
+                    processing_reported = await self._processing_visible(surface)
+                    file_input = None
+                    try:
+                        file_input = await self._find_video_input(page, timeout=1000)
+                    except TikTokVideoPickerNotFound:
+                        pass
+                    except TikTokVideoPickerAmbiguous as exc:
+                        return {"status": "manual_review", "stage": "picker", "reason": "picker_ambiguous",
+                            "message": str(exc)}
+                    input_identity = await self._selected_file_identity(file_input) if file_input else None
+                    input_file_count = await self._selected_file_count(file_input) if file_input else 0
+                    input_matches = self._identity_matches(input_identity, expected_file)
+                    if media_name_matches or input_matches:
+                        tik_tok_media_confirmed = media_name_matches
+                        if on_upload_resumed:
+                            on_upload_resumed(datetime.now(timezone.utc))
+                    elif has_preview or processing_reported or input_identity or input_file_count:
+                        return {"status": "manual_review", "stage": "upload",
+                            "message": "Composer TikTok đang có media hoặc tiến trình không khớp file job; không ghi đè và không gửi file khác. Cần kiểm tra thủ công."}
+                    else:
+                        if not await self._has_upload_composer(page):
+                            return {"status": "manual_review", "stage": "picker", "reason": "composer_not_ready",
+                                "message": "TikTok chưa xác nhận composer upload; chưa chọn file."}
+                        if on_composer_empty:
+                            on_composer_empty(datetime.now(timezone.utc))
+                        if on_file_selection_started:
+                            on_file_selection_started(datetime.now(timezone.utc))
+                        try:
+                            file_input, selection_method = await self._set_job_video_file(
+                                page, file_path, file_input,
+                                on_picker_opened=(lambda: on_file_picker_opened(datetime.now(timezone.utc)))
+                                if on_file_picker_opened else None,
+                            )
+                        except TikTokVideoPickerNotFound as exc:
+                            return {"status": "manual_review", "stage": "picker", "reason": "picker_not_found",
+                                "message": f"{exc} Chưa chọn file job."}
+                        except TikTokVideoPickerAmbiguous as exc:
+                            return {"status": "manual_review", "stage": "picker", "reason": "picker_ambiguous",
+                                "message": str(exc)}
+                        except Exception:
+                            return {"status": "manual_review", "stage": "upload",
+                                "message": "Đã mở thao tác chọn video nhưng chưa xác minh file được nhận; dừng và không thử chọn lại."}
+                        input_identity = None
+                        input_still_attached = False
+                        # Do not query the detached input again; TikTok may remove it
+                        # in response to the successful selection event.
+                        try:
+                            if await file_input.count() > 0:
+                                input_still_attached = True
+                                input_identity = await self._selected_file_identity(file_input)
+                        except Exception:
+                            input_identity = None
+                        input_file_count = (await self._selected_file_count(file_input)
+                                            if input_still_attached else 0)
+                        if input_identity and not self._identity_matches(input_identity, expected_file):
+                            return {"status": "manual_review", "stage": "upload",
+                                "message": "File TikTok nhận được không khớp tên/kích thước file của job; dừng và không gửi lại."}
+                        if input_file_count and not input_identity:
+                            return {"status": "manual_review", "stage": "upload",
+                                "message": "TikTok có file trong input nhưng không đọc được tên/kích thước để xác minh job; dừng và không gửi lại."}
+                        selected_at = datetime.now(timezone.utc)
+                        # The Playwright action succeeded for this exact local file.
+                        # Its basename and byte size are known even if TikTok removed
+                        # the input during the change event; this confirms selection,
+                        # not TikTok upload completion.
+                        if on_file_selection_method:
+                            on_file_selection_method(selection_method)
+                        if on_file_injected:
+                            on_file_injected(selected_at)
+
+                # Composer/editor presence alone is never upload evidence. After a
+                # fresh selection, look for TikTok progress or its own media preview.
+                if not tik_tok_media_confirmed:
+                    evidence_deadline = _MONOTONIC() + 60
+                    while _MONOTONIC() < evidence_deadline:
+                        if await self._has_protection_interstitial(page):
+                            return {"status": "manual_review", "stage": "profile",
+                                "message": "TikTok yêu cầu CAPTCHA hoặc xác minh bảo mật sau khi chọn file; không tải lại file."}
+                        processing_now = await self._processing_visible(surface)
+                        preview_now = await self._has_media_preview(surface)
+                        file_upload_state = await self._visible_file_upload_state(page, expected_file)
+                        if processing_now or file_upload_state in {"processing", "uploaded"}:
+                            tik_tok_media_confirmed = True
+                            if not processing_reported:
+                                processing_reported = True
+                                if on_tiktok_processing:
+                                    on_tiktok_processing(datetime.now(timezone.utc))
+                        elif preview_now:
+                            tik_tok_media_confirmed = True
+                        if tik_tok_media_confirmed:
+                            break
+                        # Do not make the user wait for the full receipt timeout
+                        # before filling the caption. A unique caption field is
+                        # safe to populate, but cannot by itself unlock posting.
+                        if await self._caption_box(surface):
+                            break
+                        await _ASYNC_SLEEP(0.5)
+                # A unique TikTok description editor is enough to safely fill
+                # the requested caption, but it is not proof that the video
+                # upload completed. Keep that distinction for the publish gate.
 
                 caption_box = None
                 field_deadline = _MONOTONIC() + 60
                 while _MONOTONIC() < field_deadline:
                     if await self._has_protection_interstitial(page):
-                        return {"status": "manual_review", "message": "TikTok yêu cầu CAPTCHA hoặc xác minh bảo mật sau khi chọn file."}
+                        return {"status": "manual_review", "stage": "profile", "message": "TikTok yêu cầu CAPTCHA hoặc xác minh bảo mật trong composer hiện tại."}
+                    processing_now = await self._processing_visible(surface)
+                    file_upload_state = await self._visible_file_upload_state(page, expected_file)
+                    processing_now = processing_now or file_upload_state == "processing"
+                    if processing_now and not processing_reported:
+                        processing_reported = True
+                        if on_tiktok_processing:
+                            on_tiktok_processing(datetime.now(timezone.utc))
                     caption_box = await self._caption_box(surface)
                     if caption_box:
                         break
                     await _ASYNC_SLEEP(0.5)
                 if caption_box is None:
-                    return {"status": "manual_review", "message": "Không xác định được duy nhất ô caption trong form upload TikTok."}
+                    if not tik_tok_media_confirmed:
+                        return {"status": "manual_review", "stage": "upload",
+                            "message": "Đã chọn file đúng cho job nhưng TikTok chưa xác nhận nhận file và chưa thấy ô mô tả; dừng, không gửi lại file hoặc đăng."}
+                    return {"status": "manual_review", "stage": "caption", "message": "TikTok đã mở composer nhưng chưa xác định được duy nhất caption editor; dừng trước khi đăng."}
                 try:
-                    await self._fill_caption(caption_box, caption, surface)
+                    await self._fill_caption(caption_box, caption, page)
                 except Exception as exc:
-                    return {"status": "manual_review", "message":
-                            f"Không thể nhập và xác minh nguyên văn caption trong đúng editor ({type(exc).__name__}): {exc}"}
+                    return {"status": "manual_review", "stage": "caption", "message":
+                            f"Không thể nhập và xác minh nguyên văn caption trong đúng editor ({type(exc).__name__}); dừng trước khi đăng."}
 
                 if await self._locator_value(caption_box) != caption:
-                    return {"status": "manual_review", "message": "Caption trên TikTok không khớp chính xác với caption dự kiến."}
+                    return {"status": "manual_review", "stage": "caption", "message": "Caption editor không khớp chính xác với tiêu đề nguồn sau khi nhập; dừng trước khi đăng."}
+                if on_caption_confirmed:
+                    on_caption_confirmed(datetime.now(timezone.utc))
+
+                if not tik_tok_media_confirmed:
+                    return {"status": "manual_review", "stage": "upload", "message":
+                            "Đã điền và xác minh caption YouTube trong TikTok, nhưng chưa có bằng chứng TikTok nhận/xử lý video; đã dừng an toàn, chưa bấm Đăng."}
 
                 ready_deadline = _MONOTONIC() + 180
                 stable_ready_checks = 0
                 post_button = None
                 while _MONOTONIC() < ready_deadline:
                     if await self._has_protection_interstitial(page):
-                        return {"status": "manual_review", "message": "TikTok yêu cầu CAPTCHA hoặc xác minh bảo mật trong lúc xử lý file."}
+                        return {"status": "manual_review", "stage": "profile", "message": "TikTok yêu cầu CAPTCHA hoặc xác minh bảo mật trong lúc xử lý file."}
+                    processing_now = await self._processing_visible(surface)
+                    if processing_now and not processing_reported:
+                        processing_reported = True
+                        if on_tiktok_processing:
+                            on_tiktok_processing(datetime.now(timezone.utc))
                     post_button = await self._post_button(surface)
-                    ready = (post_button is not None and await post_button.is_visible() and
-                             await post_button.is_enabled() and not await self._processing_visible(surface) and
-                             await self._locator_value(caption_box) == caption and
-                             await file_input.evaluate("el => Boolean(el.files && el.files[0] && el.files[0].size > 0)"))
+                    ready = (tik_tok_media_confirmed and post_button is not None and await post_button.is_visible() and
+                             await post_button.is_enabled() and not processing_now and
+                             await self._locator_value(caption_box) == caption)
                     stable_ready_checks = stable_ready_checks + 1 if ready else 0
                     if stable_ready_checks >= 3:
                         break
                     await _ASYNC_SLEEP(1)
                 if stable_ready_checks < 3:
-                    return {"status": "manual_review", "message": "Hết thời gian chờ TikTok xử lý xong file hoặc nút Đăng chưa sẵn sàng; không bấm."}
+                    return {"status": "manual_review", "stage": "upload", "message": "Hết thời gian chờ TikTok upload/xử lý xong file hoặc nút Đăng chưa sẵn sàng; không gửi lại file và không bấm Đăng."}
 
                 post_ready_at = datetime.now(timezone.utc)
+                if on_upload_complete:
+                    on_upload_complete(post_ready_at)
                 if on_upload_ready:
                     on_upload_ready(post_ready_at)
                 if on_post_ready:
@@ -508,11 +1075,11 @@ class GenLoginClient:
                 # Recheck unique button state immediately before the single click.
                 post_button = await self._post_button(surface)
                 if post_button is None or not await post_button.is_visible() or not await post_button.is_enabled():
-                    return {"status": "manual_review", "message": "Nút Đăng không còn duy nhất, hiển thị hoặc bật; không bấm."}
+                    return {"status": "manual_review", "stage": "publish", "message": "Nút Đăng không còn duy nhất, hiển thị hoặc bật; không bấm."}
                 if await self._locator_value(caption_box) != caption:
-                    return {"status": "manual_review", "message": "Caption TikTok đã thay đổi hoặc không còn khớp; không bấm Đăng."}
+                    return {"status": "manual_review", "stage": "caption", "message": "Caption TikTok đã thay đổi hoặc không còn khớp với tiêu đề nguồn; không bấm Đăng."}
                 if on_publish_intent is None:
-                    return {"status": "manual_review", "message": "Không có bộ ghi trạng thái bền vững trước khi bấm Đăng; đã dừng an toàn."}
+                    return {"status": "manual_review", "stage": "publish", "message": "Không có bộ ghi trạng thái bền vững trước khi bấm Đăng; đã dừng an toàn."}
                 if on_publish_intent:
                     on_publish_intent(datetime.now(timezone.utc))
                 await post_button.click(timeout=30000)

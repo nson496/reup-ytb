@@ -36,6 +36,30 @@ def _elapsed_seconds(started_at, ended_at):
     return max(0.0, (ended_at - started_at).total_seconds()) if started_at and ended_at else 0.0
 
 
+def has_file_selection_attempt(db, delivery):
+    """Find a durable selection-attempt audit event for this exact attempt ID."""
+    if not delivery or not delivery.attempt_id:
+        return False
+    rows = db.query(VideoLog.details_json).filter(
+        VideoLog.video_id == delivery.video_id,
+        VideoLog.step == "upload",
+        VideoLog.details_json.like(f"%{delivery.attempt_id}%"),
+    ).all()
+    selection_states = {
+        "file_selection_pending", "file_picker_opened", "file_selected", "tiktok_processing",
+        "caption_confirmed", "upload_complete", "ready_to_publish",
+    }
+    for (details_json,) in rows:
+        try:
+            details = json.loads(details_json or "{}")
+        except (TypeError, json.JSONDecodeError):
+            continue
+        if (details.get("attempt_id") == delivery.attempt_id and
+                details.get("new_status") in selection_states):
+            return True
+    return False
+
+
 def _profile_upload_lock(profile_id):
     key = str(profile_id)
     if key not in _PROFILE_UPLOAD_LOCKS:
@@ -71,8 +95,8 @@ def _caption_for(video, channel=None):
 
 async def _ensure_video_title(db: Session, video: Video) -> str:
     """Ensure video has a genuine YouTube title from WebSub/Atom or YouTube Data API before publishing."""
-    current_title = (video.title or "").strip()
-    if current_title and not current_title.startswith("Video ") and current_title != video.youtube_video_id:
+    current_title = video.title or ""
+    if current_title.strip() and not current_title.startswith("Video ") and current_title != video.youtube_video_id:
         return current_title
 
     # Query YouTube Data API if configured
@@ -90,15 +114,15 @@ async def _ensure_video_title(db: Session, video: Video) -> str:
                 if resp.status_code == 200:
                     items = resp.json().get("items", [])
                     if items and "snippet" in items[0]:
-                        api_title = items[0]["snippet"].get("title", "").strip()
-                        if api_title:
+                        api_title = items[0]["snippet"].get("title", "")
+                        if api_title.strip():
                             video.title = api_title
                             db.commit()
                             return api_title
         except Exception as e:
             logger.warning("Could not fetch YouTube title via Data API for %s: %s", video.youtube_video_id, e)
 
-    return (video.title or "").strip()
+    return video.title or ""
 
 class QueueWorker:
     """
@@ -183,8 +207,11 @@ class QueueWorker:
                     created_at=now
                 ))
 
-            interrupted_states = ("preparing_profile", "uploading", "file_selected", "tiktok_processing",
-                                  "ready_to_publish", "publish_clicking", "needs_login")
+            interrupted_states = ("preparing_profile", "uploading", "upload_page_open", "composer_empty",
+                                  "file_selection_pending", "file_picker_opened",
+                                  "file_selected", "tiktok_processing",
+                                  "caption_confirmed", "upload_complete", "ready_to_publish", "publish_clicking",
+                                  "needs_login")
             interrupted_deliveries = db.query(VideoDelivery).join(Video, VideoDelivery.video_id == Video.id).filter(
                 VideoDelivery.status.in_(interrupted_states),
                 or_(VideoDelivery.attempt_lease_expires_at.is_(None), VideoDelivery.attempt_lease_expires_at <= now),
@@ -204,10 +231,14 @@ class QueueWorker:
                     delivery.status = "manual_review"
                     delivery.error = "Tài khoản TikTok cần đăng nhập lại; vui lòng mở GenLogin kiểm tra và đăng nhập trước khi thử lại thủ công."
                     delivery.next_attempt_at = None
-                elif delivery.file_injected_at:
+                elif delivery.status in {"file_selection_pending", "file_picker_opened"} and not delivery.file_injected_at:
                     delivery.status = "manual_review"
-                    delivery.error = "Worker dừng sau khi chọn file; TikTok có thể vẫn đang xử lý. Kiểm tra profile trước khi tiếp tục."
+                    delivery.error = "Đã mở picker/bắt đầu chọn file nhưng chưa xác minh TikTok nhận đúng video; cần kiểm tra composer, không chọn lại file tự động."
                     delivery.next_attempt_at = None
+                elif delivery.file_injected_at:
+                    delivery.status = "retry"
+                    delivery.error = "Worker dừng sau khi chọn đúng file; sẽ xác minh media trong composer TikTok hiện tại và không gửi lại file."
+                    delivery.next_attempt_at = now
                 elif delivery.attempt_count < delivery.max_attempts:
                     delay = min(600, 30 * (2 ** max(0, delivery.attempt_count - 1)))
                     delivery.status = "retry"
@@ -282,7 +313,10 @@ class QueueWorker:
             # Keep fan-out moving for other linked profiles while one profile is
             # awaiting verification or manual review.
             video.status = "ready"
-        elif any(state in {"uploading", "file_selected", "tiktok_processing"} for state in required_states):
+        elif any(state in {"uploading", "upload_page_open", "composer_empty", "file_selection_pending",
+                           "file_picker_opened", "file_selected",
+                           "tiktok_processing", "caption_confirmed",
+                           "upload_complete"} for state in required_states):
             video.status = "uploading"
         elif any(state in {"sent_pending_verification", "publish_clicking"} for state in required_states):
             video.status = "sent_pending_verification"
@@ -346,6 +380,11 @@ class QueueWorker:
             if delivery.publish_intent_at or delivery.post_clicked_at:
                 continue
             if delivery.status == "retry" and delivery.next_attempt_at and _as_utc(delivery.next_attempt_at) > now:
+                continue
+            if has_file_selection_attempt(db, delivery) or delivery.file_injected_at:
+                # A previous worker started selecting or confirmed this file. Let
+                # the uploader inspect the current composer without preparing/reloading
+                # a tab or selecting the file a second time.
                 continue
             if delivery.profile_prepared_at and delivery.status == "pending":
                 continue
@@ -520,7 +559,9 @@ class QueueWorker:
                     continue
                 started_at = datetime.now(timezone.utc)
                 previous_status = delivery.status
-                was_prepared = bool(delivery.profile_prepared_at and delivery.attempt_id)
+                was_prepared = bool(delivery.attempt_id and
+                                    (delivery.profile_prepared_at or has_file_selection_attempt(db, delivery) or
+                                     delivery.file_injected_at))
                 next_count = delivery.attempt_count if was_prepared else delivery.attempt_count + 1
                 if next_count > delivery.max_attempts:
                     old_status = delivery.status
@@ -556,8 +597,12 @@ class QueueWorker:
                     started_at, extra={"old_status": old_status, "profile_label": profile.label})
                 delivery.error = None
                 db.commit()
+                result = {}
+                final_old_status = delivery.status
                 try:
-                    def record_milestone(field, new_status, event_at, label, warning=False):
+                    expected_file = {"name": os.path.basename(file_path), "size": os.path.getsize(file_path)}
+
+                    def record_milestone(field, new_status, event_at, label, warning=False, extra=None):
                         old = delivery.status
                         if field:
                             setattr(delivery, field, event_at)
@@ -565,7 +610,7 @@ class QueueWorker:
                         delivery.attempt_lease_expires_at = event_at + timedelta(seconds=DELIVERY_CLAIM_LEASE_SECONDS)
                         self._log_delivery_event(db, video, delivery, new_status,
                             f"{label} trên profile {profile.profile_id}.", event_at, warning=warning,
-                            extra={"old_status": old, "profile_label": profile.label})
+                            extra={"old_status": old, "profile_label": profile.label, **(extra or {})})
                         states = [row[0] for row in db.query(VideoDelivery.status).filter_by(video_id=video.id).all()]
                         self._update_parent_delivery_status(video, states)
                         db.commit()
@@ -582,20 +627,50 @@ class QueueWorker:
                         self._update_parent_delivery_status(video, states)
                         db.commit()
 
+                    selection_evidence = {"method": "playwright_set_input_files"}
+                    upload_context = {}
                     result = await GenLoginClient().upload_to_tiktok(
                         profile.profile_id, file_path, delivery.caption or caption,
+                        on_composer_empty=lambda at: record_milestone(None, "composer_empty", at,
+                            "Composer TikTok đang mở nhưng chưa có video; chưa đánh dấu file đã chọn"),
+                        on_file_selection_started=lambda at: record_milestone(
+                            None, "file_selection_pending", at,
+                            "Đã bắt đầu chọn file job trong TikTok; nếu trạng thái không xác định sẽ không tự chọn lại",
+                            extra={"expected_file_name": expected_file["name"],
+                                   "expected_file_size": expected_file["size"]}),
+                        on_upload_page_opened=lambda at: record_milestone(None, "upload_page_open", at,
+                            "Đã mở composer/trang TikTok upload; chưa xác nhận picker hoặc file",
+                            extra={"tiktok_context": dict(upload_context)}),
+                        on_upload_context=lambda details: upload_context.update(details),
+                        on_file_picker_opened=lambda at: record_milestone(None, "file_picker_opened", at,
+                            "Đã mở picker video TikTok; chưa xác nhận file được chọn"),
+                        on_file_selection_method=lambda method: selection_evidence.update(method=method),
                         on_file_injected=lambda at: record_milestone("file_injected_at", "file_selected", at,
-                            "Đã chọn file; TikTok chưa xác nhận upload hoàn tất và bài chưa được đăng"),
+                            "Playwright đã chọn file đúng của job; đang chờ TikTok xác nhận đã nhận hoặc xử lý xong",
+                            extra={"selection_evidence": selection_evidence["method"],
+                                   "expected_file_name": expected_file["name"],
+                                   "expected_file_size": expected_file["size"]}),
+                        on_upload_resumed=lambda at: record_milestone(
+                            "file_injected_at" if delivery.file_injected_at is None else None,
+                            "file_selected", at,
+                            "Đã xác minh tên/kích thước file trong composer khớp file job; TikTok receipt vẫn được kiểm tra riêng",
+                            extra={"selection_evidence": "current_input_or_media_filename_match",
+                                   "expected_file_name": expected_file["name"],
+                                   "expected_file_size": expected_file["size"]}),
                         on_tiktok_processing=lambda at: record_milestone(None, "tiktok_processing", at,
-                            "TikTok đang nhận hoặc xử lý file"),
-                        on_upload_ready=lambda at: record_milestone("post_ready_at", "ready_to_publish", at,
-                            "TikTok đã xử lý file; caption và nút Đăng đang được kiểm tra"),
+                            "TikTok đang nhận hoặc xử lý file", extra={"tiktok_processing_visible": True}),
+                        on_caption_confirmed=lambda at: record_milestone(None, "caption_confirmed", at,
+                            "Caption editor đã khớp nguyên văn tiêu đề YouTube", extra={"caption_match": "exact"}),
+                        on_upload_complete=lambda at: record_milestone(None, "upload_complete", at,
+                            "TikTok đã hoàn tất xử lý file; chưa bấm Đăng", extra={"tiktok_receipt_confirmed": True}),
                         on_post_ready=lambda at: record_milestone("post_ready_at", "ready_to_publish", at,
                             "Caption, file và nút Đăng đã sẵn sàng"),
                         on_publish_intent=before_post_click,
                         on_post_clicked=lambda at: record_milestone("post_clicked_at", "sent_pending_verification", at,
                             "Đã bấm Đăng đúng một lần; đang chờ xác minh bài công khai", warning=True),
-                        allow_post_click=(channel.posting_mode == "direct"))
+                        allow_post_click=(channel.posting_mode == "direct"),
+                        resume_existing_upload=bool(has_file_selection_attempt(db, delivery) or delivery.file_injected_at))
+                    final_old_status = delivery.status
                     delivery.post_clicked_at = result.get("clicked_at") or delivery.post_clicked_at
                     delivery.tiktok_video_id = result.get("tiktok_video_id") or delivery.tiktok_video_id
                     delivery.verification_url = result.get("verification_url") or delivery.verification_url
@@ -621,15 +696,20 @@ class QueueWorker:
                         delivery.next_verification_at = datetime.now(timezone.utc) + timedelta(seconds=30) if delivery.verification_url else None
                         delivery.next_attempt_at = None
                 except Exception as exc:
+                    final_old_status = delivery.status
                     safe_message = self._safe_exception_message(exc)
                     if delivery.publish_intent_at or delivery.post_clicked_at:
                         delivery.status = "sent_pending_verification"
                         delivery.error = f"Kết quả sau ý định bấm Đăng chưa xác định ({type(exc).__name__}); không gửi lại. {safe_message}"
                         delivery.next_verification_at = datetime.now(timezone.utc) + timedelta(seconds=30) if delivery.verification_url else None
                         delivery.next_attempt_at = None
+                    elif delivery.status == "file_selection_pending" and not delivery.file_injected_at:
+                        delivery.status = "manual_review"
+                        delivery.error = f"Đã bắt đầu chọn file nhưng chưa xác minh TikTok nhận video ({type(exc).__name__}); cần kiểm tra composer và không chọn lại file. {safe_message}"
+                        delivery.next_attempt_at = None
                     elif delivery.file_injected_at:
                         delivery.status = "manual_review"
-                        delivery.error = f"TikTok đã nhận file nhưng bước đăng chưa hoàn tất ({type(exc).__name__}); cần kiểm tra profile. {safe_message}"
+                        delivery.error = f"File đã được chọn nhưng chưa xác minh TikTok xử lý xong video ({type(exc).__name__}); cần kiểm tra profile. {safe_message}"
                         delivery.next_attempt_at = None
                     elif delivery.attempt_count < delivery.max_attempts:
                         delay = min(600, 30 * (2 ** max(0, delivery.attempt_count - 1)))
@@ -641,10 +721,17 @@ class QueueWorker:
                         delivery.error = f"Đã hết số lần thử trước khi chọn file ({type(exc).__name__}): {safe_message}"
                         delivery.next_attempt_at = None
                 delivery.attempt_lease_expires_at = None
+                if result.get("status") == "manual_review" and result.get("stage"):
+                    failure_stage = result.get("stage")
+                else:
+                    failure_stage = None
                 self._log_delivery_event(db, video, delivery, delivery.status,
                     delivery.error or "Hoàn tất bước gửi file; chờ trạng thái tiếp theo.", datetime.now(timezone.utc),
                     warning=delivery.status in {"manual_review", "retry", "sent_pending_verification"},
-                    extra={"profile_label": profile.label, "old_status": previous_status})
+                    extra={"profile_label": profile.label, "old_status": final_old_status,
+                           "failure_stage": failure_stage,
+                           "failure_reason": result.get("reason") if failure_stage else None,
+                           "tiktok_context": upload_context or None})
                 db.commit()
         states = [d.status for d in db.query(VideoDelivery).filter(
             VideoDelivery.video_id == video.id, VideoDelivery.profile_id.in_(active_profile_ids)).all()]

@@ -1,6 +1,8 @@
 from datetime import datetime
 from typing import Optional, List, Any
-from pydantic import BaseModel, Field, ConfigDict
+from pydantic import BaseModel, Field, ConfigDict, field_validator
+
+VALID_DOWNLOAD_MODES = {"direct_only", "ffmpeg_merge_if_needed"}
 
 # Auth schemas
 class LoginRequest(BaseModel):
@@ -44,22 +46,38 @@ class ChannelCreate(BaseModel):
     rights_confirmed: bool = Field(..., description="User confirms they own or have permission to distribute content")
     polling_interval: int = 900
     posting_mode: str = "draft"
+    download_mode: str = "direct_only"
     video_processing_mode: str = "original"
     clip_start_seconds: float = 0.0
     clip_duration_seconds: float = 60.0
     caption_template: str = "{title}"
     fast_path_enabled: bool = True
 
+    @field_validator("download_mode")
+    @classmethod
+    def validate_download_mode(cls, v: str) -> str:
+        if v not in VALID_DOWNLOAD_MODES:
+            raise ValueError("Chế độ tải không hợp lệ; chỉ chấp nhận 'direct_only' hoặc 'ffmpeg_merge_if_needed'.")
+        return v
+
 class ChannelUpdate(BaseModel):
     is_active: Optional[bool] = None
     polling_interval: Optional[int] = None
     posting_mode: Optional[str] = None
+    download_mode: Optional[str] = None
     video_processing_mode: Optional[str] = None
     clip_start_seconds: Optional[float] = None
     clip_duration_seconds: Optional[float] = None
     caption_template: Optional[str] = None
     rights_confirmed: Optional[bool] = None
     fast_path_enabled: Optional[bool] = None
+
+    @field_validator("download_mode")
+    @classmethod
+    def validate_download_mode(cls, v: Optional[str]) -> Optional[str]:
+        if v is not None and v not in VALID_DOWNLOAD_MODES:
+            raise ValueError("Chế độ tải không hợp lệ; chỉ chấp nhận 'direct_only' hoặc 'ffmpeg_merge_if_needed'.")
+        return v
 
 class ChannelOut(BaseModel):
     id: int
@@ -83,6 +101,7 @@ class ChannelOut(BaseModel):
     api_error_message: Optional[str]
     feed_status: str
     posting_mode: str
+    download_mode: str = "direct_only"
     video_processing_mode: str
     clip_start_seconds: float
     clip_duration_seconds: float

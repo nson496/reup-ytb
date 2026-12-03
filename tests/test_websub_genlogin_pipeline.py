@@ -466,6 +466,7 @@ def test_compatible_original_mp4_skips_ffmpeg(test_db, tmp_path, monkeypatch):
 def test_downloader_prefers_combined_h264_aac_without_shell(test_db, tmp_path, monkeypatch):
     from backend.core.config import settings
     monkeypatch.setattr(settings, "STORAGE_DIR", str(tmp_path))
+    monkeypatch.setattr("backend.services.downloader.StorageManager.check_disk_space", lambda: (True, "OK"))
     channel = Channel(channel_id="UC_FORMAT", title="Formats", uploads_playlist_id="UU_FORMAT", rights_confirmed=True)
     test_db.add(channel)
     test_db.commit()
@@ -494,6 +495,7 @@ def test_downloader_prefers_combined_h264_aac_without_shell(test_db, tmp_path, m
 
 def test_non_fast_download_uses_merge_fallback_once(test_db, tmp_path, monkeypatch):
     monkeypatch.setattr(settings, "STORAGE_DIR", str(tmp_path))
+    monkeypatch.setattr("backend.services.downloader.StorageManager.check_disk_space", lambda: (True, "OK"))
     channel = Channel(channel_id="UC_FALLBACK", title="Fallback", uploads_playlist_id="UU_FALLBACK",
         rights_confirmed=True, fast_path_enabled=False)
     test_db.add(channel)
@@ -710,7 +712,7 @@ def test_file_selected_is_not_tiktok_uploaded_or_published(test_db, monkeypatch,
 
     async def fake_upload(self, _profile_id, _file_path, _caption, **kwargs):
         kwargs["on_file_injected"](datetime.now(timezone.utc))
-        return {"status": "manual_review", "message": "processing state was not confirmed"}
+        return {"status": "manual_review", "stage": "upload", "message": "processing state was not confirmed"}
 
     monkeypatch.setattr("backend.services.queue_worker.GenLoginClient.upload_to_tiktok", fake_upload)
     asyncio.run(QueueWorker().distribute_ready_video(test_db, video, channel))
@@ -719,6 +721,10 @@ def test_file_selected_is_not_tiktok_uploaded_or_published(test_db, monkeypatch,
     assert delivery.file_injected_at is not None
     assert delivery.post_clicked_at is None
     assert video.status == "needs_review"
+    final_event = test_db.query(VideoLog).filter_by(video_id=video.id, step="upload").order_by(VideoLog.id.desc()).first()
+    final_details = json.loads(final_event.details_json)
+    assert final_details["old_status"] == "file_selected"
+    assert final_details["failure_stage"] == "upload"
 
 
 def test_post_click_timeout_enters_pending_verification_without_retry(test_db, monkeypatch, tmp_path):
@@ -843,6 +849,7 @@ def test_no_ffmpeg_direct_single_file_download_and_pass_to_delivery(test_db, tmp
     monkeypatch.setattr("backend.services.downloader.subprocess.run", fake_subprocess_run)
     monkeypatch.setattr("backend.services.downloader.StorageManager.check_disk_space", classmethod(lambda cls: (True, "ok")))
     monkeypatch.setattr(settings, "STORAGE_DIR", str(tmp_path))
+    monkeypatch.setattr("backend.services.downloader.StorageManager.check_disk_space", lambda: (True, "OK"))
 
     video = Video(channel_id=channel.id, youtube_video_id="NOFFMPEG1", title="Tiêu đề có dấu & emoji 🔥",
         youtube_url="https://youtu.be/NOFFMPEG1", detection_source="websub", status="queued")
@@ -878,6 +885,7 @@ def test_downloader_fails_cleanly_when_direct_single_file_unavailable(test_db, t
     monkeypatch.setattr("backend.services.downloader.subprocess.run", fake_subprocess_run)
     monkeypatch.setattr("backend.services.downloader.StorageManager.check_disk_space", classmethod(lambda cls: (True, "ok")))
     monkeypatch.setattr(settings, "STORAGE_DIR", str(tmp_path))
+    monkeypatch.setattr("backend.services.downloader.StorageManager.check_disk_space", lambda: (True, "OK"))
 
     video = Video(channel_id=channel.id, youtube_video_id="FAIL01", title="Fail Vid",
         youtube_url="https://youtu.be/FAIL01", detection_source="websub", status="queued")

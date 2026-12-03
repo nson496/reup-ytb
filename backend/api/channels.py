@@ -96,6 +96,7 @@ async def create_channel(
         rights_confirmed_at=now,
         polling_interval=data.polling_interval,
         posting_mode=data.posting_mode,
+        download_mode=data.download_mode,
         video_processing_mode=data.video_processing_mode,
         clip_start_seconds=data.clip_start_seconds,
         clip_duration_seconds=data.clip_duration_seconds,

@@ -19,7 +19,7 @@
         <div class="brand-icon">▶</div>
         <div class="brand-text">
           <span class="brand-title">YT ➔ TikTok 24/7</span>
-          <span class="brand-version" id="header-version">v1.0.5</span>
+          <span class="brand-version" id="header-version">v1.0.6</span>
         </div>
       </div>
 
@@ -477,7 +477,7 @@
           <div class="card" style="margin-bottom: 1.5rem; border-left: 4px solid #10b981;">
             <div class="card-title" style="display: flex; justify-content: space-between; align-items: center;">
               <span>📦 Cập nhật phiên bản ứng dụng</span>
-              <span class="badge badge-success" id="badge-current-version">v1.0.5</span>
+              <span class="badge badge-success" id="badge-current-version">v1.0.6</span>
             </div>
 
             <p style="font-size: 0.85rem; color: var(--text-muted); margin: 0.5rem 0 1rem;">
@@ -627,9 +627,14 @@
           </div>
         </div>
 
-        <div class="form-group" style="background:#eff6ff;border:1px solid #bfdbfe;border-radius:8px;padding:.8rem;">
-          <div style="font-size: 0.85rem; color: #1e3a8a;">
-            <strong>ℹ️ Tải trực tiếp không dùng FFmpeg:</strong> Hệ thống tải file gốc có đầy đủ âm thanh & hình ảnh trực tiếp từ YouTube và đăng nguyên bản lên TikTok, không chuyển mã hoặc can thiệp làm suy giảm chất lượng video.
+        <div class="form-group">
+          <label class="form-label" for="channel-download-mode">Chế độ tải video từ YouTube</label>
+          <select id="channel-download-mode" class="form-control">
+            <option value="direct_only">Không dùng FFmpeg (chỉ tải file đơn có sẵn hình &amp; tiếng)</option>
+            <option value="ffmpeg_merge_if_needed">Ghép bằng FFmpeg khi cần (ưu tiên file đơn, chỉ ghép luồng khi thiếu)</option>
+          </select>
+          <div class="form-help">
+            Chế độ không FFmpeg có thể không tải được video nếu YouTube chỉ cung cấp audio/video tách riêng. Chế độ còn lại chỉ ghép luồng khi cần, không crop hay re-encode mặc định.
           </div>
         </div>
 

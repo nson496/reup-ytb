@@ -136,29 +136,38 @@ class VideoDownloader:
             except OSError:
                 pass
         
-        # Build safe subprocess args
-        # Prioritize formats containing both video and audio in a single stream/file
-        # so no stream merging or FFmpeg postprocessing is needed.
-        direct_format = (
-            "best[vcodec!=none][acodec!=none][ext=mp4]/"
-            "best[vcodec!=none][acodec!=none]/"
-            "b[ext=mp4]/b"
-        )
+        download_mode = getattr(channel, "download_mode", None) or "direct_only"
+        if download_mode == "ffmpeg_merge_if_needed":
+            format_selector = (
+                "best[vcodec!=none][acodec!=none][ext=mp4]/"
+                "best[vcodec!=none][acodec!=none]/"
+                "bestvideo[ext=mp4]+bestaudio[ext=m4a]/"
+                "bestvideo+bestaudio/"
+                "b[ext=mp4]/b"
+            )
+        else:
+            format_selector = (
+                "best[vcodec!=none][acodec!=none][ext=mp4]/"
+                "best[vcodec!=none][acodec!=none]/"
+                "b[ext=mp4]/b"
+            )
         cmd = [
             settings.PYTHON_EXE, "-m", "yt_dlp",
             "--no-playlist",
             "--no-progress",
-            "-f", direct_format,
+            "-f", format_selector,
             "--output", target_file,
             "--force-overwrites",
             "--write-info-json",
         ]
+        if download_mode == "ffmpeg_merge_if_needed":
+            cmd.extend(["--merge-output-format", "mp4"])
         js_runtime = cls.detect_js_runtime()
         if js_runtime:
             cmd.extend(["--js-runtimes", f"{js_runtime[0]}:{js_runtime[1]}"])
         cmd.append(video.youtube_url)
 
-        logger.info(f"Running yt-dlp for video {video.youtube_video_id} (direct single file, no FFmpeg)")
+        logger.info(f"Running yt-dlp for video {video.youtube_video_id} (mode={download_mode})")
 
         try:
             result = subprocess.run(
@@ -298,15 +307,23 @@ class VideoDownloader:
                     db.commit()
                     return False, video.error_message
 
-                # Otherwise permanent failure
+                # Otherwise permanent failure — classify error clearly
+                err_lower = err.lower()
+                if any(m in err_lower for m in ("javascript runtime", "js runtime", "challenge solver")):
+                    video.error_message = f"Thiếu JavaScript runtime (Node/Deno/Bun) cho yt-dlp để giải mã YouTube: {err[:220]}"
+                elif download_mode == "ffmpeg_merge_if_needed" and any(m in err_lower for m in ("ffmpeg", "ffprobe")):
+                    video.error_message = f"Thiếu FFmpeg trên máy hoặc lỗi ghép luồng video/audio: {err[:220]}"
+                elif download_mode == "direct_only" and any(m in err_lower for m in ("requested format is not available", "no formats found")):
+                    video.error_message = f"Video cần ghép luồng nhưng kênh đang chọn chế độ không dùng FFmpeg (direct_only): {err[:200]}"
+                else:
+                    video.error_message = f"yt-dlp lỗi: {err[:300]}"
                 video.status = "failed"
-                video.error_message = f"yt-dlp lỗi: {err[:300]}"
                 db.add(VideoLog(
                     video_id=video.id,
                     step="download",
                     status="error",
                     message=video.error_message,
-                    details_json=json.dumps({"yt_dlp_finished_at": finish_at.isoformat(), "elapsed_seconds": round(elapsed, 3)}),
+                    details_json=json.dumps({"yt_dlp_finished_at": finish_at.isoformat(), "elapsed_seconds": round(elapsed, 3), "download_mode": download_mode}),
                     created_at=datetime.now(timezone.utc)
                 ))
                 db.commit()

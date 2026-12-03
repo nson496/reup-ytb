@@ -59,6 +59,7 @@ class Channel(Base):
     
     # Posting configuration
     posting_mode = Column(String(50), default="draft") # draft, direct
+    download_mode = Column(String(40), default="direct_only", nullable=False) # direct_only, ffmpeg_merge_if_needed
     video_processing_mode = Column(String(50), default="original") # original, clip, convert_9_16_crop, convert_9_16_blur
     clip_start_seconds = Column(Float, default=0.0)
     clip_duration_seconds = Column(Float, default=60.0)
@@ -188,8 +189,9 @@ class VideoDelivery(Base):
     id = Column(Integer, primary_key=True)
     video_id = Column(Integer, ForeignKey("videos.id", ondelete="CASCADE"), nullable=False)
     profile_id = Column(Integer, ForeignKey("genlogin_profiles.id", ondelete="CASCADE"), nullable=False)
-    # pending -> preparing_profile -> uploading -> file_selected ->
-    # tiktok_processing -> ready_to_publish -> publish_clicking ->
+    # pending -> preparing_profile -> uploading -> upload_page_open -> composer_empty ->
+    # file_selection_pending -> file_picker_opened -> file_selected ->
+    # tiktok_processing -> caption_confirmed -> upload_complete -> ready_to_publish -> publish_clicking ->
     # sent_pending_verification -> published / manual_review / failed / skipped
     status = Column(String(40), default="pending", nullable=False, index=True)
     caption = Column(Text, nullable=True)

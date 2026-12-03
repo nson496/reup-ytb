@@ -10,7 +10,7 @@ from backend.database import get_db
 from backend.api.auth import get_current_user
 from backend.models.database_models import Video, VideoLog, User, VideoDelivery, GenLoginProfile
 from backend.models.schemas import VideoOut, VideoLogOut, VideoManualPostRequest
-from backend.services.queue_worker import QueueWorker, queue_worker
+from backend.services.queue_worker import QueueWorker, has_file_selection_attempt, queue_worker
 from backend.core.config import settings
 
 router = APIRouter(prefix="/api/videos", tags=["Videos"])
@@ -27,9 +27,14 @@ def _deliveries(db: Session, video_id: int):
     rows = db.query(VideoDelivery, GenLoginProfile).join(GenLoginProfile, VideoDelivery.profile_id == GenLoginProfile.id).filter(VideoDelivery.video_id == video_id).all()
     return [{"id": delivery.id, "profile_id": profile.profile_id, "label": profile.label, "status": delivery.status,
         "error": delivery.error, "caption": delivery.caption,
+        "composer_conflict": bool(
+            delivery.status == "manual_review" and delivery.error and
+            delivery.error.startswith("Composer TikTok đang có media hoặc tiến trình không khớp file job")
+        ),
         "attempt_id": delivery.attempt_id, "attempt_count": delivery.attempt_count,
         "max_attempts": delivery.max_attempts, "next_attempt_at": delivery.next_attempt_at,
         "publish_intent_at": delivery.publish_intent_at,
+        "file_selection_attempted": has_file_selection_attempt(db, delivery),
         "file_injected_at": delivery.file_injected_at,
         "post_ready_at": delivery.post_ready_at, "post_clicked_at": delivery.post_clicked_at,
         "confirmed_at": delivery.confirmed_at, "tiktok_video_id": delivery.tiktok_video_id,
@@ -138,7 +143,7 @@ def retry_video(
     video.next_retry_at = None
     # Explicit user retry is safe only when no Post click was recorded.
     for delivery in deliveries:
-        if delivery.status in {"failed", "needs_login", "dry_run"} and delivery.post_clicked_at is None and delivery.publish_intent_at is None and delivery.file_injected_at is None:
+        if delivery.status in {"failed", "needs_login", "dry_run"} and delivery.post_clicked_at is None and delivery.publish_intent_at is None and not has_file_selection_attempt(db, delivery) and delivery.file_injected_at is None:
             delivery.status = "retry"
             delivery.error = None
 
@@ -167,8 +172,6 @@ def retry_delivery(video_id: int, delivery_id: int, req: RetryDeliveryRequest,
         raise HTTPException(status_code=404, detail="Không tìm thấy lượt giao video/profile")
     if delivery.post_clicked_at or delivery.publish_intent_at or delivery.status in {"sent_pending_verification", "published"}:
         raise HTTPException(status_code=409, detail="Đã bấm Đăng hoặc kết quả chưa xác định; không thể gửi lại.")
-    if delivery.file_injected_at and not req.confirmed_clear:
-        raise HTTPException(status_code=409, detail="TikTok từng nhận file. Xác nhận đã kiểm tra và dọn trạng thái upload trên profile trước khi thử lại.")
     if delivery.status not in {"failed", "manual_review", "needs_review", "needs_login", "retry"}:
         raise HTTPException(status_code=409, detail=f"Không thể thử lại lượt giao ở trạng thái {delivery.status}.")
     video = db.query(Video).filter_by(id=video_id).first()
@@ -181,26 +184,36 @@ def retry_delivery(video_id: int, delivery_id: int, req: RetryDeliveryRequest,
     delivery.status = "retry"
     delivery.error = None
     delivery.next_attempt_at = now
-    delivery.file_injected_at = None
-    delivery.post_ready_at = None
-    delivery.profile_prepared_at = None
-    delivery.attempt_id = None
-    delivery.attempt_count = 0
+    resuming_current_upload = bool(
+        (has_file_selection_attempt(db, delivery) or delivery.file_injected_at) and not req.confirmed_clear
+    )
+    if not resuming_current_upload:
+        delivery.file_injected_at = None
+        delivery.post_ready_at = None
+        delivery.profile_prepared_at = None
+        delivery.attempt_id = None
+        delivery.attempt_count = 0
     delivery.attempt_lease_expires_at = None
     video.status = "ready"
     video.next_retry_at = None
     db.add(VideoLog(video_id=video.id, step="upload", status="info",
-        message=f"Người dùng xác nhận đã kiểm tra profile {profile.profile_id if profile else delivery.profile_id}; xếp lại job {delivery.id} sau trạng thái {old_status}.",
+        message=(f"Tiếp tục kiểm tra composer TikTok hiện tại trên profile {profile.profile_id if profile else delivery.profile_id}; "
+                 f"không tự chọn lại file cho job {delivery.id}." if resuming_current_upload else
+                 f"Người dùng xác nhận đã kiểm tra/dọn composer profile {profile.profile_id if profile else delivery.profile_id}; "
+                 f"xếp lượt giao mới {delivery.id} sau trạng thái {old_status}."),
         details_json=json.dumps({"youtube_video_id": video.youtube_video_id,
             "job_id": delivery.id, "profile_id": profile.profile_id if profile else delivery.profile_id,
             "profile_label": profile.label if profile else None, "profile_db_id": delivery.profile_id,
             "attempt_id": old_attempt_id, "old_status": old_status,
-            "new_status": "retry", "manual_retry": True}, ensure_ascii=False),
+            "new_status": "retry", "manual_retry": True,
+            "resume_existing_upload": resuming_current_upload}, ensure_ascii=False),
         created_at=now))
     db.commit()
     queue_worker.wake()
     return {"status": delivery.status, "job_id": delivery.id, "attempt_id": delivery.attempt_id,
-            "message": "Đã xếp lượt giao thủ công vào hàng chờ; lần gửi tiếp theo sẽ có attempt ID mới."}
+            "message": ("Đã xếp kiểm tra composer TikTok hiện tại; attempt ID được giữ nguyên và ứng dụng sẽ không chọn lại file."
+                        if resuming_current_upload else
+                        "Đã xếp lượt giao mới vào hàng chờ sau khi xác nhận trạng thái profile; sẽ kiểm tra composer trước khi chọn file.")}
 
 @router.post("/{video_id}/skip", response_model=VideoOut)
 def skip_video(

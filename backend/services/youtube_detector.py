@@ -217,7 +217,8 @@ class YouTubeDetector:
                 if video_id_elem is not None and video_id_elem.text:
                     video_id = video_id_elem.text.strip()
                     channel_id = channel_id_elem.text.strip() if channel_id_elem is not None and channel_id_elem.text else ""
-                    title = title_elem.text.strip() if title_elem is not None and title_elem.text else f"Video {video_id}"
+                    source_title = title_elem.text if title_elem is not None and title_elem.text else ""
+                    title = source_title if source_title.strip() else f"Video {video_id}"
                     
                     pub_dt = None
                     if published_elem is not None and published_elem.text:

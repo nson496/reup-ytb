@@ -12,6 +12,7 @@ class FakeElement {
     this.className = "";
     this.textContent = "";
     this.children = [];
+    this.style = {};
     this._value = "";
   }
   set value(value) { this._value = String(value); }
@@ -21,6 +22,7 @@ class FakeElement {
     if (!children.some(child => child.value === this._value)) this._value = children[0]?.value || "";
   }
   appendChild(child) { this.children.push(child); }
+  append(...children) { this.children.push(...children); }
 }
 
 function buildApp() {
@@ -31,13 +33,14 @@ function buildApp() {
     "dashboard-genlogin-profile": new FakeElement(),
     "tiktok-status-badge": new FakeElement(),
     "tiktok-account-details": new FakeElement(),
+    "detail-deliveries": new FakeElement(),
   };
   elements["dashboard-genlogin-profile"].replaceChildren(initialChoice);
   const document = {
     title: "Test",
     querySelectorAll: () => [],
     getElementById: id => elements[id] || null,
-    createElement: () => new FakeElement(),
+    createElement: tagName => Object.assign(new FakeElement(), { tagName }),
     addEventListener: () => {},
   };
   const source = fs.readFileSync(appPath, "utf8");
@@ -183,4 +186,63 @@ test("open-upload calls the prefixed POST route and only reports confirmed ready
   await app.prepareGenLoginProfile();
   assert.equal(toasts.at(-1).type, "error");
   assert.match(toasts.at(-1).message, /No verified upload editor/);
+});
+
+test("delivery details distinguish empty composer, file selection, TikTok processing, and review", () => {
+  const { app, elements } = buildApp();
+  app.renderDeliveryDetails({ deliveries: [
+    { id: 1, profile_id: "p1", status: "composer_empty" },
+    { id: 2, profile_id: "p2", status: "file_selection_pending" },
+    { id: 3, profile_id: "p3", status: "file_selected" },
+    { id: 4, profile_id: "p4", status: "tiktok_processing" },
+    { id: 5, profile_id: "p5", status: "caption_confirmed" },
+    { id: 6, profile_id: "p6", status: "upload_complete" },
+    { id: 7, profile_id: "p7", status: "manual_review" },
+  ] });
+  const text = [];
+  const collect = element => {
+    if (element.textContent) text.push(element.textContent);
+    for (const child of element.children || []) collect(child);
+  };
+  collect(elements["detail-deliveries"]);
+  const rendered = text.join("\n");
+
+  assert.match(rendered, /Composer m\u1edf \u00b7 ch\u01b0a c\u00f3 video/);
+  assert.match(rendered, /\u0110ang ch\u1ecdn file/);
+  assert.match(rendered, /\u0110\u00e3 ch\u1ecdn file; ch\u1edd TikTok x\u00e1c nh\u1eadn/);
+  assert.match(rendered, /TikTok \u0111ang x\u1eed l\u00fd file/);
+  assert.match(rendered, /Caption \u0111\u00e3 x\u00e1c nh\u1eadn/);
+  assert.match(rendered, /TikTok \u0111\u00e3 x\u1eed l\u00fd xong file/);
+  assert.match(rendered, /C\u1ea7n ki\u1ec3m tra th\u1ee7 c\u00f4ng/);
+});
+
+test("a new file selection requires the explicit composer-cleared action", async () => {
+  const { app, elements } = buildApp();
+  const calls = [];
+  app.fetchWithAuth = async (url, options) => {
+    calls.push({ url, options });
+    return { ok: true, json: async () => ({ status: "retry", message: "Queued" }) };
+  };
+  app.openVideoDetail = () => {};
+  app.loadVideos = () => {};
+  app.renderDeliveryDetails({ id: 23, deliveries: [{
+    id: 13, profile_id: "26951297", status: "manual_review",
+    file_selection_attempted: true,
+    file_injected_at: "2026-12-02T17:18:01Z",
+  }] });
+  const buttons = [];
+  const collect = element => {
+    if (element.tagName === "button") buttons.push(element);
+    for (const child of element.children || []) collect(child);
+  };
+  collect(elements["detail-deliveries"]);
+
+  assert.equal(buttons.length, 2);
+  assert.match(buttons[0].textContent, /Ki\u1ec3m tra composer/);
+  assert.match(buttons[1].textContent, /d\u1ecdn composer/);
+  await buttons[0].onclick();
+  await buttons[1].onclick();
+
+  assert.deepEqual(calls.map(call => JSON.parse(call.options.body).confirmed_clear), [false, true]);
+  assert.ok(calls.every(call => call.url === "/api/videos/23/deliveries/13/retry"));
 });
