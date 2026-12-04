@@ -106,7 +106,7 @@ def _ensure_cloudflared() -> None:
     )
     digest = hashlib.sha256()
     try:
-        request = urllib.request.Request(_CLOUDFLARED_URL, headers={"User-Agent": "ReupYtbDesktop/1.0.9"})
+        request = urllib.request.Request(_CLOUDFLARED_URL, headers={"User-Agent": "ReupYtbDesktop/1.1.0"})
         with urllib.request.urlopen(request, timeout=60) as response, temporary_file.open("wb") as target:
             total_bytes = 0
             while True:

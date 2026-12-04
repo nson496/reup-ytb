@@ -155,6 +155,10 @@ class VideoDownloader:
             settings.PYTHON_EXE, "-m", "yt_dlp",
             "--no-playlist",
             "--no-progress",
+            # YouTube's current challenge solver is shipped as a remote EJS
+            # component for the bundled yt-dlp Python package. Enabling Node
+            # alone is insufficient when that component is not installed.
+            "--remote-components", "ejs:github",
             "-f", format_selector,
             "--output", target_file,
             "--force-overwrites",
