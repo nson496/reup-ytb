@@ -1077,6 +1077,7 @@ class GenLoginClient:
                 expected_file = self._expected_file_identity(file_path)
                 processing_reported = False
                 tik_tok_media_confirmed = False
+                job_file_selected = False
                 file_upload_state = await self._visible_file_upload_state(page, expected_file)
                 media_name_matches = (await self._media_card_matches_file(surface, expected_file) or
                                       file_upload_state in {"processing", "uploaded"})
@@ -1086,6 +1087,7 @@ class GenLoginClient:
                 if media_name_matches:
                     # The current composer already contains this job's file.
                     tik_tok_media_confirmed = True
+                    job_file_selected = True
                     if on_upload_resumed:
                         on_upload_resumed(datetime.now(timezone.utc))
                 else:
@@ -1108,6 +1110,7 @@ class GenLoginClient:
                     if input_matches:
                         # A matching input is a resume signal, but TikTok's own
                         # preview/receipt is still required before publish.
+                        job_file_selected = True
                         if on_upload_resumed:
                             on_upload_resumed(datetime.now(timezone.utc))
                     else:
@@ -1164,6 +1167,7 @@ class GenLoginClient:
                             on_file_selection_method(selection_method)
                         if on_file_injected:
                             on_file_injected(selected_at)
+                        job_file_selected = True
 
                 # Composer/editor presence alone is never upload evidence. After a
                 # fresh selection, look for TikTok progress or its own media preview.
@@ -1253,6 +1257,38 @@ class GenLoginClient:
                         processing_reported = True
                         if on_tiktok_processing:
                             on_tiktok_processing(datetime.now(timezone.utc))
+
+                # Some TikTok Studio layouts hide the filename/preview receipt
+                # after the React composer takes over. If Playwright selected
+                # this exact job file and TikTok enables its unique Post button
+                # with the verified caption and no active processing indicator,
+                # that is a job-bound completion signal. Require it to remain
+                # stable across checks before allowing the normal publish gate.
+                if not tik_tok_media_confirmed and job_file_selected:
+                    receipt_deadline = _MONOTONIC() + 60
+                    stable_receipt_checks = 0
+                    while _MONOTONIC() < receipt_deadline:
+                        if await self._has_protection_interstitial(page):
+                            return {"status": "manual_review", "stage": "profile",
+                                "message": "TikTok yêu cầu CAPTCHA hoặc xác minh bảo mật sau khi nhập caption; không bấm Đăng."}
+                        processing_now = await self._processing_visible(surface)
+                        file_upload_state = await self._visible_file_upload_state(page, expected_file)
+                        preview_now = await self._has_media_preview(surface)
+                        matching_media_now = await self._media_card_matches_file(surface, expected_file)
+                        if (processing_now or file_upload_state in {"processing", "uploaded"} or
+                                preview_now or matching_media_now):
+                            tik_tok_media_confirmed = True
+                            break
+                        candidate_button = await self._post_button(surface)
+                        ready_receipt = (candidate_button is not None and
+                                         await candidate_button.is_visible() and
+                                         await candidate_button.is_enabled() and
+                                         await self._locator_value(caption_box) == caption)
+                        stable_receipt_checks = stable_receipt_checks + 1 if ready_receipt else 0
+                        if stable_receipt_checks >= 3:
+                            tik_tok_media_confirmed = True
+                            break
+                        await _ASYNC_SLEEP(0.5)
 
                 if not tik_tok_media_confirmed:
                     return {"status": "manual_review", "stage": "upload", "message":

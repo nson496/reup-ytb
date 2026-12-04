@@ -11,27 +11,14 @@ set "DESKTOP_PID=%~4"
 if "%TARGET_DIR%"=="" set "TARGET_DIR=%~dp0"
 if "%TARGET_DIR:~-1%"=="\" set "TARGET_DIR=%TARGET_DIR:~0,-1%"
 
-rem The API response is sent before this helper starts. Give the desktop host
-rem time to receive it, then stop the backend and let its host close cleanly.
-timeout /t 4 /nobreak >nul
+rem Let the API response reach the desktop, then close only the known app PIDs.
+rem Do not use taskkill /T: the updater helper may be a descendant of the app.
+echo Closing the old app...
+timeout /t 3 /nobreak >nul
 if not "%BACKEND_PID%"=="" taskkill /pid %BACKEND_PID% /f >nul 2>&1
+if not "%DESKTOP_PID%"=="" taskkill /pid %DESKTOP_PID% /f >nul 2>&1
 timeout /t 2 /nobreak >nul
 
-set /a WAIT_COUNT=0
-:wait_desktop
-if "%DESKTOP_PID%"=="" goto desktop_stopped
-tasklist /fi "PID eq %DESKTOP_PID%" | find "%DESKTOP_PID%" >nul
-if errorlevel 1 goto desktop_stopped
-if !WAIT_COUNT! GEQ 30 (
-    taskkill /pid %DESKTOP_PID% /f >nul 2>&1
-    timeout /t 2 /nobreak >nul
-    goto desktop_stopped
-)
-timeout /t 1 /nobreak >nul
-set /a WAIT_COUNT+=1
-goto wait_desktop
-
-:desktop_stopped
 if not exist "%UPDATE_ZIP%" goto update_failed
 
 set "TEMP_EXTRACT=%TARGET_DIR%\data\updates\extracted_temp"

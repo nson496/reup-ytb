@@ -51,9 +51,14 @@ jobs:
           
           # Run portable packaging script with embedded Python runtime & dependencies
           & .\tools\build_portable_release.ps1 -Version $CleanVer -IncludeRuntime
+          choco install nsis --no-progress -y
+          if ($LASTEXITCODE -ne 0) { throw "Failed to install NSIS" }
+          & .\tools\build_windows_installer.ps1 -Version $CleanVer
           
           $ZipName = "reup-ytb-windows-v$CleanVer.zip"
           echo "PACKAGE_ZIP=dist/$ZipName" >> $env:GITHUB_ENV
+          echo "UPDATE_ZIP=dist/reup-ytb-update-v$CleanVer.zip" >> $env:GITHUB_ENV
+          echo "INSTALLER_EXE=dist/installer/ReupYtb-Setup-v$CleanVer.exe" >> $env:GITHUB_ENV
           echo "VERSION_TAG=$Tag" >> $env:GITHUB_ENV
 
       - name: Create GitHub Release and Upload Assets
@@ -80,7 +85,10 @@ jobs:
             ### 📦 Tải về và kiểm tra tính toàn vẹn:
             - Kiểm tra mã băm SHA-256 trong file `SHA256SUMS.txt` trước khi cài đặt.
           files: |
-            dist/*.zip
+            ${{ env.PACKAGE_ZIP }}
+            ${{ env.UPDATE_ZIP }}
             dist/SHA256SUMS.txt
+            ${{ env.INSTALLER_EXE }}
+            ${{ env.INSTALLER_EXE }}.sha256
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

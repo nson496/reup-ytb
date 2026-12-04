@@ -1035,7 +1035,7 @@ async def test_caption_editor_alone_does_not_resume_as_uploaded_media(monkeypatc
 
 @pytest.mark.asyncio
 async def test_exact_file_input_does_not_claim_tiktok_received_video(monkeypatch, tmp_path):
-    page = FakePage(caption_visible=True, preview_visible=False, processing_remaining=2)
+    page = FakePage(caption_visible=True, preview_visible=False, processing_remaining=2, post_enabled=False)
     page.file_selected = True
     page.processing_in_upload_context = False
     install_playwright_fake(monkeypatch, page)
@@ -1070,7 +1070,7 @@ async def test_exact_file_input_does_not_claim_tiktok_received_video(monkeypatch
 
 @pytest.mark.asyncio
 async def test_caption_is_filled_but_never_published_without_tiktok_receipt(monkeypatch, tmp_path):
-    page = FakePage(caption_visible=True, preview_visible=False)
+    page = FakePage(caption_visible=True, preview_visible=False, post_enabled=False)
     page.hide_preview_after_selection = True
     install_playwright_fake(monkeypatch, page)
     speed_up_waits(monkeypatch)
@@ -1095,6 +1095,36 @@ async def test_caption_is_filled_but_never_published_without_tiktok_receipt(monk
     assert "Đã điền và xác minh caption" in result["message"]
     assert page.caption == "YouTube exact title"
     assert events == ["caption_confirmed"]
+    assert page.select_count == 1
+    assert page.click_count == 0
+
+
+@pytest.mark.asyncio
+async def test_job_file_caption_and_stable_enabled_post_button_confirm_upload(monkeypatch, tmp_path):
+    page = FakePage(caption_visible=True, preview_visible=False)
+    page.hide_preview_after_selection = True
+    install_playwright_fake(monkeypatch, page)
+    speed_up_waits(monkeypatch)
+    monkeypatch.setattr(settings, "DRY_RUN", False)
+    monkeypatch.setattr(settings, "REAL_POSTING_ARMED", True)
+    client = GenLoginClient()
+
+    async def fake_run_profile(_profile_id):
+        return "ws://127.0.0.1/mock"
+
+    monkeypatch.setattr(client, "run_profile", fake_run_profile)
+    milestones = []
+    result = await client.upload_to_tiktok(
+        "fake-profile", mock_video_path(tmp_path), "YouTube exact title",
+        on_caption_confirmed=lambda _at: milestones.append("caption_confirmed"),
+        on_upload_complete=lambda _at: milestones.append("upload_complete"),
+        on_publish_intent=lambda _at: milestones.append("publish_intent"),
+        allow_post_click=False,
+    )
+
+    assert result["status"] == "ready_to_publish"
+    assert page.caption == "YouTube exact title"
+    assert milestones == ["caption_confirmed", "upload_complete"]
     assert page.select_count == 1
     assert page.click_count == 0
 
