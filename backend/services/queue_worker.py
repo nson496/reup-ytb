@@ -666,8 +666,12 @@ class QueueWorker:
                         on_post_ready=lambda at: record_milestone("post_ready_at", "ready_to_publish", at,
                             "Caption, file và nút Đăng đã sẵn sàng"),
                         on_publish_intent=before_post_click,
+                        on_post_confirmation_clicked=lambda at: record_milestone(
+                            None, "publish_confirmation_clicked", at,
+                            "TikTok yêu cầu xác nhận kiểm tra bản quyền; đã bấm Post now theo đúng hộp thoại này",
+                            warning=True, extra={"confirmation": "copyright_check_incomplete"}),
                         on_post_clicked=lambda at: record_milestone("post_clicked_at", "sent_pending_verification", at,
-                            "Đã bấm Đăng đúng một lần; đang chờ xác minh bài công khai", warning=True),
+                            "Đã hoàn tất thao tác Đăng (bao gồm Post now nếu TikTok yêu cầu); đang chờ xác minh bài công khai", warning=True),
                         allow_post_click=(channel.posting_mode == "direct"),
                         resume_existing_upload=bool(has_file_selection_attempt(db, delivery) or delivery.file_injected_at))
                     final_old_status = delivery.status

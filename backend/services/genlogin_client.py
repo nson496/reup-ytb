@@ -405,6 +405,38 @@ class GenLoginClient:
                 )
             await _ASYNC_SLEEP(min(0.25, remaining))
 
+    @classmethod
+    async def _wait_for_video_picker_control(cls, page, timeout=20000):
+        """Wait for TikTok Studio hydration to expose a video input or picker button."""
+        deadline = _MONOTONIC() + max(0, timeout) / 1000
+        last_diagnostics = []
+        while True:
+            last_diagnostics = await cls._file_input_diagnostics(page)
+            video_inputs = []
+            inputs = page.locator('input[type="file"]')
+            for item in last_diagnostics:
+                if cls._accepts_video_file(item["accept"]) and item["enabled"]:
+                    video_inputs.append(inputs.nth(item["index"]))
+            if len(video_inputs) > 1:
+                raise TikTokVideoPickerAmbiguous(
+                    "TikTok có nhiều input nhận video; không thể chọn an toàn."
+                )
+            if video_inputs:
+                return video_inputs[0], None
+            trigger = await cls._video_picker_trigger(page)
+            if trigger is not None:
+                return None, trigger
+            remaining = deadline - _MONOTONIC()
+            if remaining <= 0:
+                summary = ", ".join(
+                    f"accept={row['accept'] or '(trống)'}/visible={row['visible']}/enabled={row['enabled']}"
+                    for row in last_diagnostics
+                ) or "không có input[type=file]"
+                raise TikTokVideoPickerNotFound(
+                    f"Trang TikTok upload chưa hiện input video hoặc nút Select video sau khi chờ; {summary}."
+                )
+            await _ASYNC_SLEEP(min(0.25, remaining))
+
     @staticmethod
     def _video_picker_button_name():
         # TikTok Studio's observed upload button is "Select video". Exclude the
@@ -710,16 +742,69 @@ class GenLoginClient:
 
     @classmethod
     async def _has_upload_composer(cls, page):
-        """Detect a TikTok upload surface for tab routing; this is not media evidence."""
+        """Require a real upload control/editor; the URL alone is not a composer."""
         try:
             surface = await cls._upload_surface(page)
-            if cls._is_tiktok_upload_page(page) or await cls._caption_editor_visible(surface):
+            if await cls._caption_editor_visible(surface):
                 return True
             if await cls._processing_visible(surface) or await cls._has_media_preview(surface):
                 return True
+            if cls._is_tiktok_upload_page(page):
+                try:
+                    await cls._wait_for_video_picker_control(page, timeout=0)
+                    return True
+                except (TikTokVideoPickerNotFound, TikTokVideoPickerAmbiguous):
+                    return False
             return False
         except Exception:
             return False
+
+    @staticmethod
+    async def _has_unsaved_edit_prompt(page):
+        """Detect TikTok's unsaved-edit banner without discarding or resuming it."""
+        try:
+            text = (await page.locator("body").inner_text(timeout=3000)).casefold()
+        except Exception:
+            return False
+        return (("video you were editing wasn’t saved" in text or
+                 "video you were editing wasn't saved" in text) and
+                "continue editing?" in text)
+
+    @staticmethod
+    async def _post_now_confirmation_state(page):
+        """Return (state, button) only for TikTok's explicit copyright-check dialog."""
+        dialogs = page.get_by_role("dialog")
+        visible_dialogs = []
+        for index in range(await dialogs.count()):
+            dialog = dialogs.nth(index)
+            try:
+                if await dialog.is_visible():
+                    visible_dialogs.append(dialog)
+            except Exception:
+                continue
+        if not visible_dialogs:
+            return "none", None
+        if len(visible_dialogs) != 1:
+            return "unknown", None
+        dialog = visible_dialogs[0]
+        try:
+            text = (await dialog.inner_text(timeout=1500)).casefold()
+        except Exception:
+            return "unknown", None
+        title_matches = ("continue to post?" in text or "tiếp tục đăng?" in text)
+        copyright_matches = ("copyright check is incomplete" in text or
+                             "continue posting before the check is complete" in text or
+                             "kiểm tra bản quyền chưa hoàn tất" in text or
+                             "trước khi kiểm tra hoàn tất" in text)
+        if not (title_matches and copyright_matches):
+            return "unknown", None
+        buttons = dialog.get_by_role("button", name=re.compile(r"^(Post now|Đăng ngay)$", re.I))
+        if await buttons.count() != 1:
+            return "unknown", None
+        button = buttons.first
+        if not await button.is_visible() or not await button.is_enabled():
+            return "unknown", None
+        return "post_now", button
 
     @staticmethod
     async def _post_button(surface):
@@ -802,13 +887,17 @@ class GenLoginClient:
                 return {"status": "manual_review", "stage": "profile", "reason": gate,
                         "message": "TikTok chưa đăng nhập; cần người dùng đăng nhập thủ công trước khi chọn video.",
                         "diagnostics": diagnostics}
+            if await self._has_unsaved_edit_prompt(page):
+                return {"status": "manual_review", "stage": "picker", "reason": "unsaved_edit",
+                        "message": "TikTok Studio đang báo có video chỉnh sửa chưa lưu (Discard/Continue). Hãy xử lý banner trước; hệ thống không tự bỏ draft.",
+                        "diagnostics": diagnostics}
             surface = await self._upload_surface(page)
             if await self._processing_visible(surface) or await self._has_media_preview(surface):
                 return {"status": "ready", "stage": "media_present", "media_status": "unverified",
                         "message": "Đã thấy media/tiến trình trong composer TikTok; file job chưa được xác minh.",
                         "diagnostics": diagnostics}
             try:
-                await self._find_video_input(page, timeout=12000)
+                await self._wait_for_video_picker_control(page, timeout=20000)
             except TikTokVideoPickerNotFound:
                 try:
                     trigger = await self._video_picker_trigger(page)
@@ -826,7 +915,7 @@ class GenLoginClient:
                 return {"status": "manual_review", "stage": "picker", "reason": "picker_ambiguous",
                         "message": str(exc), "diagnostics": diagnostics}
             return {"status": "ready", "stage": "picker_available",
-                    "message": "Composer TikTok đang mở; đã nhận diện input video, chưa chọn file.",
+                    "message": "Composer TikTok đang mở; đã nhận diện input video hoặc nút Select video, chưa chọn file.",
                     "diagnostics": diagnostics}
 
     async def _reset_tiktok_upload_page_after_failure(self, profile_id: str):
@@ -868,7 +957,7 @@ class GenLoginClient:
             raise
 
         reset_reason = (result.get("status") == "manual_review" and
-                        result.get("reason") not in {"needs_login", "challenge"})
+                        result.get("reason") not in {"needs_login", "challenge", "unsaved_edit"})
         if reset_reason and not publish_intent_recorded:
             reset = await self._reset_tiktok_upload_page_after_failure(profile_id)
             result["upload_page_reset"] = reset
@@ -886,7 +975,8 @@ class GenLoginClient:
                                on_upload_complete=None, resume_existing_upload=False,
                                on_composer_empty=None, on_file_selection_started=None,
                                on_file_picker_opened=None, on_upload_page_opened=None,
-                               on_file_selection_method=None, on_upload_context=None):
+                               on_file_selection_method=None, on_upload_context=None,
+                               on_post_confirmation_clicked=None):
         """Select one file, verify TikTok processing and caption, and click at most once."""
         if settings.EFFECTIVE_DRY_RUN:
             return {"status": "dry_run", "message": "Dry-Run đang bật; GenLogin không được mở và nút Đăng không được bấm."}
@@ -911,6 +1001,9 @@ class GenLoginClient:
                 if gate == "needs_login":
                     return {"status": "manual_review", "stage": "profile", "reason": gate,
                             "message": "TikTok chưa đăng nhập; cần người dùng đăng nhập thủ công trước khi chọn video."}
+                if await self._has_unsaved_edit_prompt(page):
+                    return {"status": "manual_review", "stage": "picker", "reason": "unsaved_edit",
+                            "message": "TikTok Studio đang báo có video chỉnh sửa chưa lưu (Discard/Continue). Không tự chọn nút để tránh làm mất draft; hãy xử lý banner rồi thử lại."}
                 from datetime import datetime, timezone
                 if on_upload_page_opened:
                     on_upload_page_opened(datetime.now(timezone.utc))
@@ -929,7 +1022,7 @@ class GenLoginClient:
                     try:
                         file_input = await self._find_video_input(page, timeout=1000)
                     except TikTokVideoPickerNotFound:
-                        pass
+                        file_input = None
                     except TikTokVideoPickerAmbiguous as exc:
                         return {"status": "manual_review", "stage": "picker", "reason": "picker_ambiguous",
                             "message": str(exc)}
@@ -955,7 +1048,8 @@ class GenLoginClient:
                     processing_reported = await self._processing_visible(surface)
                     file_input = None
                     try:
-                        file_input = await self._find_video_input(page, timeout=1000)
+                        file_input, _picker_trigger = await self._wait_for_video_picker_control(
+                            page, timeout=20000)
                     except TikTokVideoPickerNotFound:
                         pass
                     except TikTokVideoPickerAmbiguous as exc:
@@ -974,7 +1068,7 @@ class GenLoginClient:
                     else:
                         if not await self._has_upload_composer(page):
                             return {"status": "manual_review", "stage": "picker", "reason": "composer_not_ready",
-                                "message": "TikTok chưa xác nhận composer upload; chưa chọn file."}
+                                "message": "Trang TikTok đã mở nhưng chưa thấy input video, nút Select video hoặc editor upload sau khi chờ; chưa chọn file."}
                         if on_composer_empty:
                             on_composer_empty(datetime.now(timezone.utc))
                         if on_file_selection_started:
@@ -1158,7 +1252,30 @@ class GenLoginClient:
                 if on_publish_intent:
                     on_publish_intent(datetime.now(timezone.utc))
                 await post_button.click(timeout=30000)
-                clicked_at = datetime.now(timezone.utc)
+                clicked_at = None
+                confirmation_deadline = _MONOTONIC() + 8
+                while _MONOTONIC() < confirmation_deadline:
+                    confirmation_state, confirmation_button = await self._post_now_confirmation_state(page)
+                    if confirmation_state == "post_now":
+                        await confirmation_button.click(timeout=10000)
+                        clicked_at = datetime.now(timezone.utc)
+                        if on_post_confirmation_clicked:
+                            on_post_confirmation_clicked(clicked_at)
+                        break
+                    if confirmation_state == "unknown":
+                        clicked_at = datetime.now(timezone.utc)
+                        if on_post_clicked:
+                            on_post_clicked(clicked_at)
+                        return {"status": "manual_review", "stage": "publish", "reason": "unrecognized_publish_confirmation",
+                            "message": "Sau khi bấm Đăng, TikTok mở hộp xác nhận không khớp cảnh báo bản quyền đã nhận diện; không tự bấm nút trong hộp. Cần kiểm tra profile."}
+                    if await self._public_video_url(page, surface):
+                        break
+                    await _ASYNC_SLEEP(0.25)
+                if clicked_at is None:
+                    # No confirmation dialog appeared, so the first click was the
+                    # final submit action. If Post now appeared, its click time is
+                    # already stored above and this callback is still emitted once.
+                    clicked_at = datetime.now(timezone.utc)
                 if on_post_clicked:
                     on_post_clicked(clicked_at)
                 result_deadline = _MONOTONIC() + 30
