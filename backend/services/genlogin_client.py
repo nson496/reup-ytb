@@ -760,8 +760,8 @@ class GenLoginClient:
             return False
 
     @staticmethod
-    async def _has_unsaved_edit_prompt(page):
-        """Detect TikTok's unsaved-edit banner without discarding or resuming it."""
+    async def _unsaved_edit_prompt_visible(page):
+        """Detect TikTok Studio's banner for an abandoned upload draft."""
         try:
             text = (await page.locator("body").inner_text(timeout=3000)).casefold()
         except Exception:
@@ -769,6 +769,63 @@ class GenLoginClient:
         return (("video you were editing wasn’t saved" in text or
                  "video you were editing wasn't saved" in text) and
                 "continue editing?" in text)
+
+    @classmethod
+    async def _discard_unsaved_edit_prompt(cls, page, timeout=10000):
+        """Clear only TikTok's explicit unsaved-edit banner before a fresh upload."""
+        if not await cls._unsaved_edit_prompt_visible(page):
+            return "not_present"
+        candidates = page.get_by_role("button", name=re.compile(r"^Discard$", re.I))
+        visible = []
+        for index in range(await candidates.count()):
+            button = candidates.nth(index)
+            if await button.is_visible() and await button.is_enabled():
+                visible.append(button)
+        if len(visible) != 1:
+            return "discard_button_ambiguous"
+        await visible[0].click(timeout=5000)
+        deadline = _MONOTONIC() + max(0, timeout) / 1000
+        while _MONOTONIC() < deadline:
+            if not await cls._unsaved_edit_prompt_visible(page):
+                return "discarded"
+            await _ASYNC_SLEEP(0.25)
+        return "discard_prompt_still_visible"
+
+    @classmethod
+    async def _replace_existing_video(cls, page, file_path, on_picker_opened=None):
+        """Replace the current TikTok composer media with the new job's file."""
+        candidates = page.get_by_role(
+            "button", name=re.compile(r"^(replace|replace video|thay thế|thay video)$", re.I)
+        )
+        visible = []
+        for index in range(await candidates.count()):
+            button = candidates.nth(index)
+            if await button.is_visible() and await button.is_enabled():
+                visible.append(button)
+        if len(visible) != 1:
+            raise TikTokVideoPickerNotFound(
+                "TikTok đang có video cũ nhưng không thấy duy nhất một nút Replace để thay an toàn."
+            )
+        try:
+            async with page.expect_file_chooser(timeout=7000) as chooser_info:
+                await visible[0].click(timeout=5000)
+            chooser = await chooser_info.value
+            if on_picker_opened:
+                on_picker_opened()
+            await chooser.set_files(file_path)
+            return chooser.element, "playwright_replace_file_chooser"
+        except Exception as exc:
+            if type(exc).__name__ not in {"TimeoutError", "TimeoutErrorImpl"}:
+                raise
+            # Replace may clear the old media and expose the normal Select video
+            # control without a native chooser. Continue through that control once.
+            file_input, _trigger = await cls._wait_for_video_picker_control(page, timeout=10000)
+            if file_input is None:
+                file_input = await cls._find_video_input(page, timeout=10000)
+            if on_picker_opened:
+                on_picker_opened()
+            await file_input.set_input_files(file_path)
+            return file_input, "playwright_replace_then_set_input_files"
 
     @staticmethod
     async def _post_now_confirmation_state(page):
@@ -887,9 +944,13 @@ class GenLoginClient:
                 return {"status": "manual_review", "stage": "profile", "reason": gate,
                         "message": "TikTok chưa đăng nhập; cần người dùng đăng nhập thủ công trước khi chọn video.",
                         "diagnostics": diagnostics}
-            if await self._has_unsaved_edit_prompt(page):
+            try:
+                unsaved_state = await self._discard_unsaved_edit_prompt(page)
+            except Exception:
+                unsaved_state = "discard_failed"
+            if unsaved_state not in {"not_present", "discarded"}:
                 return {"status": "manual_review", "stage": "picker", "reason": "unsaved_edit",
-                        "message": "TikTok Studio đang báo có video chỉnh sửa chưa lưu (Discard/Continue). Hãy xử lý banner trước; hệ thống không tự bỏ draft.",
+                        "message": "TikTok Studio có banner draft cũ nhưng không thể bấm duy nhất nút Discard; chưa chọn file job mới.",
                         "diagnostics": diagnostics}
             surface = await self._upload_surface(page)
             if await self._processing_visible(surface) or await self._has_media_preview(surface):
@@ -1001,9 +1062,13 @@ class GenLoginClient:
                 if gate == "needs_login":
                     return {"status": "manual_review", "stage": "profile", "reason": gate,
                             "message": "TikTok chưa đăng nhập; cần người dùng đăng nhập thủ công trước khi chọn video."}
-                if await self._has_unsaved_edit_prompt(page):
+                try:
+                    unsaved_state = await self._discard_unsaved_edit_prompt(page)
+                except Exception:
+                    unsaved_state = "discard_failed"
+                if unsaved_state not in {"not_present", "discarded"}:
                     return {"status": "manual_review", "stage": "picker", "reason": "unsaved_edit",
-                            "message": "TikTok Studio đang báo có video chỉnh sửa chưa lưu (Discard/Continue). Không tự chọn nút để tránh làm mất draft; hãy xử lý banner rồi thử lại."}
+                            "message": "TikTok Studio có banner draft cũ nhưng không thể bấm duy nhất nút Discard; chưa chọn file job mới."}
                 from datetime import datetime, timezone
                 if on_upload_page_opened:
                     on_upload_page_opened(datetime.now(timezone.utc))
@@ -1015,70 +1080,54 @@ class GenLoginClient:
                 file_upload_state = await self._visible_file_upload_state(page, expected_file)
                 media_name_matches = (await self._media_card_matches_file(surface, expected_file) or
                                       file_upload_state in {"processing", "uploaded"})
-                if resume_existing_upload:
-                    # A previous attempt is never permission to select again. Require
-                    # current TikTok evidence tied to this exact job file.
-                    file_input = None
-                    try:
-                        file_input = await self._find_video_input(page, timeout=1000)
-                    except TikTokVideoPickerNotFound:
-                        file_input = None
-                    except TikTokVideoPickerAmbiguous as exc:
-                        return {"status": "manual_review", "stage": "picker", "reason": "picker_ambiguous",
-                            "message": str(exc)}
-                    input_identity = await self._selected_file_identity(file_input) if file_input else None
-                    input_matches = self._identity_matches(input_identity, expected_file)
-                    if not (input_matches or media_name_matches):
-                        return {"status": "manual_review", "stage": "upload",
-                            "message": "Chưa xác minh TikTok nhận đúng video của job hiện tại; composer hoặc caption editor không đủ bằng chứng. Dừng và không chọn/gửi lại file."}
-                    # An exact input selection proves the browser has the job file,
-                    # but only a TikTok preview/card or progress state proves receipt.
-                    tik_tok_media_confirmed = media_name_matches
+                has_preview = await self._has_media_preview(surface)
+                processing_reported = await self._processing_visible(surface)
+                file_input = None
+                if media_name_matches:
+                    # The current composer already contains this job's file.
+                    tik_tok_media_confirmed = True
                     if on_upload_resumed:
-                        # This callback only records the selected-file milestone. It
-                        # does not claim TikTok has received or finished processing it.
                         on_upload_resumed(datetime.now(timezone.utc))
-                    processing_reported = await self._processing_visible(surface)
-                    if processing_reported and on_tiktok_processing:
-                        on_tiktok_processing(datetime.now(timezone.utc))
                 else:
-                    # Existing TikTok media that cannot be tied to this job must not be
-                    # overwritten. An empty /upload composer may receive the job file.
-                    has_preview = await self._has_media_preview(surface)
-                    processing_reported = await self._processing_visible(surface)
-                    file_input = None
-                    try:
-                        file_input, _picker_trigger = await self._wait_for_video_picker_control(
-                            page, timeout=20000)
-                    except TikTokVideoPickerNotFound:
-                        pass
-                    except TikTokVideoPickerAmbiguous as exc:
-                        return {"status": "manual_review", "stage": "picker", "reason": "picker_ambiguous",
-                            "message": str(exc)}
+                    # If an old clip is present, don't wait for the empty-composer
+                    # picker. Replace it directly with this job's video. Otherwise
+                    # wait for TikTok's real Select video/input control to hydrate.
+                    has_existing_media = bool(has_preview or processing_reported)
+                    if not has_existing_media:
+                        try:
+                            file_input, _picker_trigger = await self._wait_for_video_picker_control(
+                                page, timeout=20000)
+                        except TikTokVideoPickerNotFound:
+                            file_input = None
+                        except TikTokVideoPickerAmbiguous as exc:
+                            return {"status": "manual_review", "stage": "picker", "reason": "picker_ambiguous",
+                                "message": str(exc)}
                     input_identity = await self._selected_file_identity(file_input) if file_input else None
                     input_file_count = await self._selected_file_count(file_input) if file_input else 0
                     input_matches = self._identity_matches(input_identity, expected_file)
-                    if media_name_matches or input_matches:
-                        tik_tok_media_confirmed = media_name_matches
+                    if input_matches:
+                        # A matching input is a resume signal, but TikTok's own
+                        # preview/receipt is still required before publish.
                         if on_upload_resumed:
                             on_upload_resumed(datetime.now(timezone.utc))
-                    elif has_preview or processing_reported or input_identity or input_file_count:
-                        return {"status": "manual_review", "stage": "upload",
-                            "message": "Composer TikTok đang có media hoặc tiến trình không khớp file job; không ghi đè và không gửi file khác. Cần kiểm tra thủ công."}
                     else:
-                        if not await self._has_upload_composer(page):
-                            return {"status": "manual_review", "stage": "picker", "reason": "composer_not_ready",
-                                "message": "Trang TikTok đã mở nhưng chưa thấy input video, nút Select video hoặc editor upload sau khi chờ; chưa chọn file."}
-                        if on_composer_empty:
-                            on_composer_empty(datetime.now(timezone.utc))
+                        has_existing_media = bool(has_existing_media or input_identity or input_file_count)
                         if on_file_selection_started:
                             on_file_selection_started(datetime.now(timezone.utc))
+                        picker_callback = (lambda: on_file_picker_opened(datetime.now(timezone.utc))) \
+                            if on_file_picker_opened else None
                         try:
-                            file_input, selection_method = await self._set_job_video_file(
-                                page, file_path, file_input,
-                                on_picker_opened=(lambda: on_file_picker_opened(datetime.now(timezone.utc)))
-                                if on_file_picker_opened else None,
-                            )
+                            if has_existing_media:
+                                file_input, selection_method = await self._replace_existing_video(
+                                    page, file_path, on_picker_opened=picker_callback)
+                            else:
+                                if not await self._has_upload_composer(page):
+                                    return {"status": "manual_review", "stage": "picker", "reason": "composer_not_ready",
+                                        "message": "Trang TikTok đã mở nhưng chưa thấy input video, nút Select video hoặc editor upload sau khi chờ; chưa chọn file."}
+                                if on_composer_empty:
+                                    on_composer_empty(datetime.now(timezone.utc))
+                                file_input, selection_method = await self._set_job_video_file(
+                                    page, file_path, file_input, on_picker_opened=picker_callback)
                         except TikTokVideoPickerNotFound as exc:
                             return {"status": "manual_review", "stage": "picker", "reason": "picker_not_found",
                                 "message": f"{exc} Chưa chọn file job."}
@@ -1087,7 +1136,7 @@ class GenLoginClient:
                                 "message": str(exc)}
                         except Exception:
                             return {"status": "manual_review", "stage": "upload",
-                                "message": "Đã mở thao tác chọn video nhưng chưa xác minh file được nhận; dừng và không thử chọn lại."}
+                                "message": "TikTok chưa mở được picker hoặc xác nhận file job mới; không thử gửi lại lần hai."}
                         input_identity = None
                         input_still_attached = False
                         # Do not query the detached input again; TikTok may remove it
