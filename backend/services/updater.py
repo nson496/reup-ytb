@@ -293,15 +293,19 @@ class AppUpdater:
         desktop_pid = os.getenv("DESKTOP_APP_PID", "")
         if os.name == "nt":
             comspec = os.environ.get("COMSPEC", "cmd.exe")
-            command = (
-                f'start "" /b "{updater_bat}" "{BASE_DIR}" "{zip_path}" '
-                f'"{backend_pid}" "{desktop_pid}"'
-            )
+            # Do not put `start` inside a `cmd /c` argument. Nested quoting is
+            # parsed by both Python and cmd.exe and can turn the batch path into
+            # a bogus `\\` filename on Windows. Pass one canonical cmd.exe
+            # command line: /s strips only the outer quotes, leaving the quoted
+            # absolute batch path and arguments intact.
+            batch_args = (str(updater_bat), str(BASE_DIR), str(zip_path),
+                          str(backend_pid), str(desktop_pid or ""))
+            command = " ".join(f'"{arg.replace(chr(34), chr(34) * 2)}"' for arg in batch_args)
+            command_line = f'"{comspec}" /d /s /c "{command}"'
             flags = getattr(subprocess, "DETACHED_PROCESS", 0x00000008)
             flags |= getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0x00000200)
-            flags |= getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
             subprocess.Popen(
-                [comspec, "/d", "/c", command],
+                command_line,
                 cwd=str(BASE_DIR),
                 stdin=subprocess.DEVNULL,
                 stdout=subprocess.DEVNULL,
