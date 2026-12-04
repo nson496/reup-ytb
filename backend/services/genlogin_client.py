@@ -1087,7 +1087,6 @@ class GenLoginClient:
                 if media_name_matches:
                     # The current composer already contains this job's file.
                     tik_tok_media_confirmed = True
-                    job_file_selected = True
                     if on_upload_resumed:
                         on_upload_resumed(datetime.now(timezone.utc))
                 else:
@@ -1110,25 +1109,26 @@ class GenLoginClient:
                     if input_matches:
                         # A matching input is a resume signal, but TikTok's own
                         # preview/receipt is still required before publish.
-                        job_file_selected = True
                         if on_upload_resumed:
                             on_upload_resumed(datetime.now(timezone.utc))
                     else:
                         has_existing_media = bool(has_existing_media or input_identity or input_file_count)
-                        if on_file_selection_started:
-                            on_file_selection_started(datetime.now(timezone.utc))
                         picker_callback = (lambda: on_file_picker_opened(datetime.now(timezone.utc))) \
                             if on_file_picker_opened else None
                         try:
                             if has_existing_media:
+                                if on_file_selection_started:
+                                    on_file_selection_started(datetime.now(timezone.utc))
                                 file_input, selection_method = await self._replace_existing_video(
                                     page, file_path, on_picker_opened=picker_callback)
                             else:
                                 if not await self._has_upload_composer(page):
-                                    return {"status": "manual_review", "stage": "picker", "reason": "composer_not_ready",
+                                    return {"status": "manual_review", "stage": "picker", "reason": "picker_not_found",
                                         "message": "Trang TikTok đã mở nhưng chưa thấy input video, nút Select video hoặc editor upload sau khi chờ; chưa chọn file."}
                                 if on_composer_empty:
                                     on_composer_empty(datetime.now(timezone.utc))
+                                if on_file_selection_started:
+                                    on_file_selection_started(datetime.now(timezone.utc))
                                 file_input, selection_method = await self._set_job_video_file(
                                     page, file_path, file_input, on_picker_opened=picker_callback)
                         except TikTokVideoPickerNotFound as exc:
