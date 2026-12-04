@@ -1106,6 +1106,10 @@ class GenLoginClient:
                     input_identity = await self._selected_file_identity(file_input) if file_input else None
                     input_file_count = await self._selected_file_count(file_input) if file_input else 0
                     input_matches = self._identity_matches(input_identity, expected_file)
+                    if resume_existing_upload and not input_matches:
+                        return {"status": "manual_review", "stage": "upload",
+                            "reason": "resume_file_unverified",
+                            "message": "Retry đang ở chế độ tiếp tục composer hiện tại nhưng không xác minh được đúng file của job; không chọn lại file hoặc bấm Đăng."}
                     if input_matches:
                         # A matching input is a resume signal, but TikTok's own
                         # preview/receipt is still required before publish.
