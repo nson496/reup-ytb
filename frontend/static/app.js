@@ -1141,8 +1141,8 @@ class App {
       }
 
       const result = await res.json();
-      alert("✓ " + result.message);
       this.showToast("Đang khởi động lại ứng dụng...", "info");
+      btn.textContent = "Đã tải xong; ứng dụng đang khởi động lại...";
 
     } catch (e) {
       this.showToast(`Lỗi cập nhật: ${e.message}`, "error");

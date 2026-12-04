@@ -106,7 +106,7 @@ def _ensure_cloudflared() -> None:
     )
     digest = hashlib.sha256()
     try:
-        request = urllib.request.Request(_CLOUDFLARED_URL, headers={"User-Agent": "ReupYtbDesktop/1.1.0"})
+        request = urllib.request.Request(_CLOUDFLARED_URL, headers={"User-Agent": "ReupYtbDesktop/1.1.1"})
         with urllib.request.urlopen(request, timeout=60) as response, temporary_file.open("wb") as target:
             total_bytes = 0
             while True:
@@ -252,6 +252,7 @@ def _start_desktop_app() -> None:
         "WEBHOOK_BASE_URL": tunnel_url,
         "DESKTOP_TUNNEL_URL": tunnel_url,
         "DESKTOP_APP_MODE": "1",
+        "DESKTOP_APP_PID": str(os.getpid()),
     })
     redirect_uri = (env_values.get("TIKTOK_REDIRECT_URI") or "").strip()
     if not redirect_uri or redirect_uri in {
@@ -283,7 +284,24 @@ def _start_desktop_app() -> None:
         min_size=(1024, 680),
     )
     window.events.closed += _stop_services
-    webview.start(gui="edgechromium", debug=False)
+    monitor_stop = threading.Event()
+
+    def close_window_when_backend_stops() -> None:
+        while not monitor_stop.wait(0.5):
+            if backend.poll() is not None:
+                _log("Backend stopped; closing the desktop window for maintenance/update.")
+                try:
+                    window.destroy()
+                except Exception as exc:
+                    _log(f"Could not close desktop window after backend shutdown ({type(exc).__name__}).")
+                return
+
+    monitor = threading.Thread(target=close_window_when_backend_stops, name="backend-window-monitor", daemon=True)
+    monitor.start()
+    try:
+        webview.start(gui="edgechromium", debug=False)
+    finally:
+        monitor_stop.set()
 
 
 def main() -> int:

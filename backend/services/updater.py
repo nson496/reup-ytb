@@ -1,5 +1,4 @@
 import os
-import sys
 import logging
 import hashlib
 import zipfile
@@ -66,14 +65,18 @@ class AppUpdater:
             has_update = latest_parsed > current_parsed
 
             assets = data.get("assets", [])
-            zip_asset = None
+            zip_assets = []
             sha_asset = None
             for a in assets:
                 name = a.get("name", "").lower()
                 if name.endswith(".zip"):
-                    zip_asset = a
+                    zip_assets.append(a)
                 elif "sha256" in name or name.endswith(".txt"):
                     sha_asset = a
+
+            zip_asset = next((a for a in zip_assets if "-update-" in a.get("name", "").lower()), None)
+            zip_asset = zip_asset or next((a for a in zip_assets if "-windows-" in a.get("name", "").lower()), None)
+            zip_asset = zip_asset or (zip_assets[0] if zip_assets else None)
 
             sha256_val = None
             if sha_asset and zip_asset:
@@ -118,7 +121,12 @@ class AppUpdater:
             }
 
     @classmethod
-    async def download_and_stage_update(cls, target_version: Optional[str] = None, **kwargs) -> dict:
+    async def download_and_stage_update(
+        cls,
+        target_version: Optional[str] = None,
+        background_tasks=None,
+        **kwargs,
+    ) -> dict:
         """
         Secure server-driven update workflow:
         1. Fetch release metadata directly from official GitHub repository.
@@ -127,21 +135,26 @@ class AppUpdater:
         4. Stream download and compute SHA-256 simultaneously.
         5. Verify SHA-256 against official checksum (mandatory).
         6. Validate ZIP contents against Zip Slip / Path Traversal attacks.
-        7. Spawn updater.bat in a detached process with automated rollback on failure.
+        7. Schedule updater.bat after the API response so the UI receives success
+           before the helper stops the backend.
         """
         logger.info(f"Initiating secure update check (target_version={target_version})...")
         data = await cls._fetch_release_data(target_version)
         tag_name = data.get("tag_name", "latest")
 
         assets = data.get("assets", [])
-        zip_asset = None
+        zip_assets = []
         sha_asset = None
         for a in assets:
             name = a.get("name", "").lower()
             if name.endswith(".zip"):
-                zip_asset = a
+                zip_assets.append(a)
             elif "sha256" in name or name.endswith(".txt"):
                 sha_asset = a
+
+        zip_asset = next((a for a in zip_assets if "-update-" in a.get("name", "").lower()), None)
+        zip_asset = zip_asset or next((a for a in zip_assets if "-windows-" in a.get("name", "").lower()), None)
+        zip_asset = zip_asset or (zip_assets[0] if zip_assets else None)
 
         if not zip_asset:
             raise RuntimeError(f"Bản phát hành {tag_name} trên GitHub không có tệp cài đặt định dạng ZIP.")
@@ -249,26 +262,14 @@ class AppUpdater:
                 zip_path.unlink()
             raise ValueError(f"Kiểm tra tính an toàn của tệp ZIP thất bại: {exc}")
 
-        # 4. Spawn updater.bat in detached process
+        # Start the helper after FastAPI has sent the response. Starting it
+        # inline lets the helper terminate this backend before the UI receives
+        # the result, leaving the update button stuck indefinitely.
         updater_bat = BASE_DIR / "updater.bat"
         if not updater_bat.exists():
             raise FileNotFoundError("Không tìm thấy tệp updater.bat trong thư mục cài đặt.")
-
-        pid = os.getpid()
-        cmd = [str(updater_bat), str(BASE_DIR), str(zip_path), str(pid)]
-
-        logger.info(f"Spawning updater helper: {cmd}")
-        if sys.platform == "win32":
-            DETACHED_PROCESS = 0x00000008
-            CREATE_NEW_PROCESS_GROUP = 0x00000200
-            subprocess.Popen(
-                cmd,
-                shell=False,
-                creationflags=DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP,
-                close_fds=True
-            )
-        else:
-            subprocess.Popen(cmd)
+        if background_tasks is not None:
+            background_tasks.add_task(cls.launch_update_helper, str(zip_path))
 
         return {
             "success": True,
@@ -276,6 +277,38 @@ class AppUpdater:
             "sha256": computed_sha256,
             "message": (
                 f"Bản cập nhật {tag_name} đã được tải và xác minh mã SHA-256 chính thức ({computed_sha256[:12]}...). "
-                "Ứng dụng đang khởi chạy trình nâng cấp, tự động sao lưu bản cũ và khởi động lại..."
+                "Ứng dụng sẽ tự đóng, cài đặt bản mới và mở lại trong giây lát..."
             )
         }
+
+    @classmethod
+    def launch_update_helper(cls, zip_path: str) -> None:
+        """Launch updater.bat after the API response has been sent to the UI."""
+        updater_bat = BASE_DIR / "updater.bat"
+        if not updater_bat.is_file():
+            logger.error("Cannot start updater helper: updater.bat is missing.")
+            return
+
+        backend_pid = os.getpid()
+        desktop_pid = os.getenv("DESKTOP_APP_PID", "")
+        if os.name == "nt":
+            comspec = os.environ.get("COMSPEC", "cmd.exe")
+            command = (
+                f'start "" /b "{updater_bat}" "{BASE_DIR}" "{zip_path}" '
+                f'"{backend_pid}" "{desktop_pid}"'
+            )
+            flags = getattr(subprocess, "DETACHED_PROCESS", 0x00000008)
+            flags |= getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0x00000200)
+            flags |= getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
+            subprocess.Popen(
+                [comspec, "/d", "/c", command],
+                cwd=str(BASE_DIR),
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                creationflags=flags,
+                close_fds=True,
+            )
+        else:
+            subprocess.Popen([str(updater_bat), str(BASE_DIR), zip_path, str(backend_pid), desktop_pid])
+        logger.info("Updater helper launched for staged package %s", zip_path)

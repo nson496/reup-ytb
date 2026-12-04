@@ -2,7 +2,7 @@ Unicode true
 !include "MUI2.nsh"
 
 !ifndef APP_VERSION
-  !define APP_VERSION "1.1.0"
+  !define APP_VERSION "1.1.1"
 !endif
 !ifndef APP_SOURCE
   !define APP_SOURCE "..\..\dist\reup-ytb-windows-v${APP_VERSION}"

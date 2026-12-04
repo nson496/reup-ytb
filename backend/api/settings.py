@@ -3,7 +3,7 @@ import re
 import ipaddress
 from urllib.parse import urlparse
 import httpx
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, status
 from sqlalchemy.orm import Session
 
 from backend.core.config import settings
@@ -282,7 +282,11 @@ async def check_for_updates(current_user: User = Depends(get_current_user)):
 @router.post("/apply-update")
 async def apply_update(
     req: UpdateApplyRequest,
+    background_tasks: BackgroundTasks,
     current_user: User = Depends(get_current_user)
 ):
-    result = await AppUpdater.download_and_stage_update(target_version=req.target_version)
+    result = await AppUpdater.download_and_stage_update(
+        target_version=req.target_version,
+        background_tasks=background_tasks,
+    )
     return result
