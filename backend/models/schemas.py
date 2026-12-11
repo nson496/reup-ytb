@@ -183,6 +183,10 @@ class SettingsOut(BaseModel):
     tiktok_redirect_uri: str
     tiktok_connected: bool
     tiktok_account_name: Optional[str]
+    telegram_bot_token_configured: bool = False
+    telegram_bot_token_masked: str = ""
+    telegram_chat_id_configured: bool = False
+    telegram_chat_id: str = ""
     storage_dir: str
     max_storage_gb: float
     retention_policy: str
@@ -202,6 +206,8 @@ class SettingsUpdate(BaseModel):
     max_storage_gb: Optional[float] = None
     retention_policy: Optional[str] = None
     dry_run: Optional[bool] = None
+    telegram_bot_token: Optional[str] = None
+    telegram_chat_id: Optional[str] = None
 
 class TunnelTestRequest(BaseModel):
     url: Optional[str] = None

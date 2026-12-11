@@ -19,7 +19,7 @@
         <div class="brand-icon">▶</div>
         <div class="brand-text">
           <span class="brand-title">YT ➔ TikTok 24/7</span>
-          <span class="brand-version" id="header-version">v1.1.5</span>
+          <span class="brand-version" id="header-version">v1.1.6</span>
         </div>
       </div>
 
@@ -473,11 +473,33 @@
             </div>
           </div>
 
+          <!-- CARD: TELEGRAM POST NOTIFICATIONS -->
+          <div class="card" style="margin-bottom: 1.5rem; border-left: 4px solid #229ed9;">
+            <div class="card-title">✈️ Thông báo đăng bài qua Telegram</div>
+            <p class="form-help" style="margin: 0.5rem 0 1rem;">
+              Gửi tin ngay sau khi TikTok nhận thao tác Post/Post now. Tin nhắn có thời gian từ lúc nhận WebSub đến lúc bấm Post;
+              trạng thái công khai vẫn được ứng dụng xác minh riêng. Token được đánh dấu secret, không hiển thị lại đầy đủ và không ghi vào audit log.
+            </p>
+            <div class="form-group">
+              <label class="form-label">Telegram Bot Token</label>
+              <input type="password" id="setting-telegram-token" class="form-control"
+                placeholder="Dán token lấy từ @BotFather">
+              <div class="form-help" id="setting-telegram-token-help">Chưa cấu hình</div>
+            </div>
+            <div class="form-group">
+              <label class="form-label">Chat ID nhận thông báo</label>
+              <input type="text" id="setting-telegram-chat-id" class="form-control"
+                placeholder="Ví dụ: 123456789 hoặc -100...">
+            </div>
+            <button type="button" class="btn btn-secondary" onclick="app.testTelegramConnection()"
+              id="btn-test-telegram">📨 Gửi tin nhắn kiểm tra</button>
+          </div>
+
           <!-- CARD 3: IN-APP AUTO UPDATER -->
           <div class="card" style="margin-bottom: 1.5rem; border-left: 4px solid #10b981;">
             <div class="card-title" style="display: flex; justify-content: space-between; align-items: center;">
               <span>📦 Cập nhật phiên bản ứng dụng</span>
-              <span class="badge badge-success" id="badge-current-version">v1.1.5</span>
+              <span class="badge badge-success" id="badge-current-version">v1.1.6</span>
             </div>
 
             <p style="font-size: 0.85rem; color: var(--text-muted); margin: 0.5rem 0 1rem;">

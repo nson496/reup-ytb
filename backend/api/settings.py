@@ -104,6 +104,10 @@ def get_settings(
         tiktok_redirect_uri=settings.TIKTOK_REDIRECT_URI,
         tiktok_connected=tiktok_account is not None,
         tiktok_account_name=tiktok_account.display_name if tiktok_account else None,
+        telegram_bot_token_configured=bool(settings.TELEGRAM_BOT_TOKEN),
+        telegram_bot_token_masked=mask_secret(settings.TELEGRAM_BOT_TOKEN),
+        telegram_chat_id_configured=bool(settings.TELEGRAM_CHAT_ID),
+        telegram_chat_id=settings.TELEGRAM_CHAT_ID,
         storage_dir=settings.STORAGE_DIR,
         max_storage_gb=settings.MAX_STORAGE_GB,
         retention_policy=settings.RETENTION_POLICY,
@@ -149,6 +153,19 @@ async def update_settings(
     if req.tiktok_client_secret is not None:
         settings.TIKTOK_CLIENT_SECRET = req.tiktok_client_secret
 
+    if req.telegram_bot_token is not None:
+        clean_token = req.telegram_bot_token.strip()
+        if clean_token and not clean_token.endswith("****"):
+            settings.TELEGRAM_BOT_TOKEN = clean_token
+            _persist_setting(db, "telegram_bot_token", clean_token, is_secret=True,
+                             description="Telegram bot token for posting notifications")
+
+    if req.telegram_chat_id is not None:
+        clean_chat_id = req.telegram_chat_id.strip()
+        settings.TELEGRAM_CHAT_ID = clean_chat_id
+        _persist_setting(db, "telegram_chat_id", clean_chat_id, is_secret=False,
+                         description="Telegram destination chat ID")
+
     if req.storage_dir is not None:
         settings.STORAGE_DIR = req.storage_dir
     if req.max_storage_gb is not None:
@@ -162,6 +179,14 @@ async def update_settings(
         settings.REAL_POSTING_ARMED = not req.dry_run
 
     return get_settings(current_user=current_user, db=db)
+
+@router.post("/test-telegram")
+async def test_telegram_connection(current_user: User = Depends(get_current_user)):
+    from backend.services.telegram_notifier import TelegramNotifier
+    ok, message = await TelegramNotifier().send_text("YT → TikTok 24/7: kiểm tra kết nối Telegram thành công.")
+    if not ok:
+        raise HTTPException(status_code=400, detail=message)
+    return {"success": True, "message": message}
 
 @router.post("/test-tunnel", response_model=TunnelTestOut)
 async def test_tunnel_connection(

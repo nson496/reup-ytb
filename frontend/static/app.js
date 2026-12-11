@@ -927,6 +927,17 @@ class App {
         this.onTunnelUrlInput(s.webhook_base_url || "");
       }
 
+      const telegramTokenHelp = document.getElementById("setting-telegram-token-help");
+      if (telegramTokenHelp) {
+        telegramTokenHelp.textContent = s.telegram_bot_token_configured
+          ? `Đã lưu an toàn: ${s.telegram_bot_token_masked}. Để giữ token hiện tại, để trống ô.`
+          : "Chưa cấu hình Bot Token.";
+      }
+      const telegramChatInput = document.getElementById("setting-telegram-chat-id");
+      if (telegramChatInput) telegramChatInput.value = s.telegram_chat_id || "";
+      const telegramTokenInput = document.getElementById("setting-telegram-token");
+      if (telegramTokenInput) telegramTokenInput.value = "";
+
       const verBadge = document.getElementById("badge-current-version");
       if (verBadge) verBadge.textContent = `v${s.app_version}`;
 
@@ -1052,6 +1063,10 @@ class App {
 
     const ytKey = document.getElementById("setting-youtube-key").value.trim();
     if (ytKey) payload.youtube_api_key = ytKey;
+    const telegramToken = document.getElementById("setting-telegram-token")?.value.trim();
+    const telegramChatId = document.getElementById("setting-telegram-chat-id")?.value.trim();
+    if (telegramToken) payload.telegram_bot_token = telegramToken;
+    if (telegramChatId) payload.telegram_chat_id = telegramChatId;
 
     try {
       const res = await this.fetchWithAuth("/api/settings", {
@@ -1061,6 +1076,8 @@ class App {
       if (res.ok) {
         this.showToast("Đã lưu toàn bộ cài đặt vào cơ sở dữ liệu thành công!", "success");
         document.getElementById("setting-youtube-key").value = "";
+        const telegramTokenInput = document.getElementById("setting-telegram-token");
+        if (telegramTokenInput) telegramTokenInput.value = "";
         this.loadSettings();
       } else {
         const err = await res.json();
@@ -1068,6 +1085,24 @@ class App {
       }
     } catch (e) {
       this.showToast(`Lỗi lưu cài đặt: ${e.message}`, "error");
+    }
+  }
+
+  async testTelegramConnection() {
+    const btn = document.getElementById("btn-test-telegram");
+    if (!btn) return;
+    btn.disabled = true;
+    btn.textContent = "Đang gửi tin kiểm tra...";
+    try {
+      const res = await this.fetchWithAuth("/api/settings/test-telegram", { method: "POST" });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.detail || "Gửi tin kiểm tra thất bại");
+      this.showToast(data.message || "Đã gửi tin kiểm tra tới Telegram.", "success");
+    } catch (e) {
+      this.showToast(e.message, "error");
+    } finally {
+      btn.disabled = false;
+      btn.textContent = "📨 Gửi tin nhắn kiểm tra";
     }
   }
 

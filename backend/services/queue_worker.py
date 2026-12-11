@@ -737,6 +737,31 @@ class QueueWorker:
                            "failure_reason": result.get("reason") if failure_stage else None,
                            "tiktok_context": upload_context or None})
                 db.commit()
+                if delivery.post_clicked_at and delivery.attempt_id:
+                    notification_exists = db.query(VideoLog.id).filter(
+                        VideoLog.video_id == video.id,
+                        VideoLog.step == "upload",
+                        VideoLog.details_json.like(f"%{delivery.attempt_id}%"),
+                        VideoLog.details_json.like('%"telegram_notification"%'),
+                    ).first()
+                    if not notification_exists:
+                        from backend.services.telegram_notifier import TelegramNotifier
+                        elapsed = _elapsed_seconds(video.detected_at, delivery.post_clicked_at)
+                        ok, notification_message = await TelegramNotifier().send_post_notification(
+                            title=video.title or "(không có tiêu đề)",
+                            channel=channel.title or channel.channel_id,
+                            video_id=video.youtube_video_id,
+                            profile_id=profile.profile_id,
+                            seconds_since_websub=elapsed,
+                            clicked_at=delivery.post_clicked_at,
+                        )
+                        self._log_delivery_event(db, video, delivery, delivery.status,
+                            "Đã gửi thông báo Telegram sau thao tác Post." if ok else
+                            f"Không gửi được thông báo Telegram: {notification_message}",
+                            datetime.now(timezone.utc), warning=not ok,
+                            extra={"telegram_notification": "sent" if ok else "failed",
+                                   "seconds_since_websub_to_post": round(elapsed, 3)})
+                        db.commit()
         states = [d.status for d in db.query(VideoDelivery).filter(
             VideoDelivery.video_id == video.id, VideoDelivery.profile_id.in_(active_profile_ids)).all()]
         self._update_parent_delivery_status(video, states)

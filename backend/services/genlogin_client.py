@@ -580,11 +580,15 @@ class GenLoginClient:
         )
         if not focused:
             raise RuntimeError("Không xác nhận được focus đang ở đúng ô caption TikTok; đã dừng trước khi nhập.")
-        # Keyboard belongs to the Playwright Page. The upload surface may be a
-        # Locator (which does not expose a `.page` attribute in Playwright).
-        await page.keyboard.press('ControlOrMeta+A')
-        await page.keyboard.press('Backspace')
-        await page.keyboard.insert_text(caption)
+        # Playwright fill dispatches the input/change events React editors need
+        # in one operation. Keep keyboard fallback for older/custom locators.
+        fill = getattr(caption_box, "fill", None)
+        if fill is not None:
+            await fill(caption, timeout=5000)
+        else:
+            await page.keyboard.press('ControlOrMeta+A')
+            await page.keyboard.press('Backspace')
+            await page.keyboard.insert_text(caption)
         current = await self._locator_value(caption_box)
         if current != caption:
             raise RuntimeError("Caption TikTok không khớp nguyên văn sau khi nhập; đã dừng trước khi bấm Đăng.")
@@ -1341,8 +1345,9 @@ class GenLoginClient:
                 if on_publish_intent:
                     on_publish_intent(datetime.now(timezone.utc))
                 await post_button.click(timeout=30000)
+                first_click_at = datetime.now(timezone.utc)
                 clicked_at = None
-                confirmation_deadline = _MONOTONIC() + 8
+                confirmation_deadline = _MONOTONIC() + 3
                 while _MONOTONIC() < confirmation_deadline:
                     confirmation_state, confirmation_button = await self._post_now_confirmation_state(page)
                     if confirmation_state == "post_now":
@@ -1352,33 +1357,38 @@ class GenLoginClient:
                             on_post_confirmation_clicked(clicked_at)
                         break
                     if confirmation_state == "unknown":
-                        clicked_at = datetime.now(timezone.utc)
-                        if on_post_clicked:
-                            on_post_clicked(clicked_at)
                         return {"status": "manual_review", "stage": "publish", "reason": "unrecognized_publish_confirmation",
                             "message": "Sau khi bấm Đăng, TikTok mở hộp xác nhận không khớp cảnh báo bản quyền đã nhận diện; không tự bấm nút trong hộp. Cần kiểm tra profile."}
                     if await self._public_video_url(page, surface):
+                        clicked_at = first_click_at
                         break
                     await _ASYNC_SLEEP(0.25)
                 if clicked_at is None:
                     # No confirmation dialog appeared, so the first click was the
-                    # final submit action. If Post now appeared, its click time is
-                    # already stored above and this callback is still emitted once.
-                    clicked_at = datetime.now(timezone.utc)
+                    # final submit action. Timestamp the click itself, not the end
+                    # of the dialog-detection wait.
+                    clicked_at = first_click_at
                 if on_post_clicked:
                     on_post_clicked(clicked_at)
-                result_deadline = _MONOTONIC() + 30
                 verification_url = None
-                while _MONOTONIC() < result_deadline:
+                try:
                     verification_url = await self._public_video_url(page, surface)
-                    if verification_url:
-                        break
-                    await _ASYNC_SLEEP(1)
+                except Exception:
+                    verification_url = None
                 post_match = re.search(r"/video/(\d+)(?:/|$)", urlparse(verification_url).path) if verification_url else None
+                upload_page_reset = False
+                try:
+                    await page.goto(TIKTOK_STUDIO_UPLOAD_URL, wait_until="commit", timeout=10000)
+                    upload_page_reset = self._is_tiktok_upload_page(page)
+                    if upload_page_reset:
+                        await page.bring_to_front()
+                except Exception as exc:
+                    logger.warning("Could not return TikTok to Upload after Post (%s).", type(exc).__name__)
                 return {"status": "sent_pending_verification",
-                    "message": "Đã bấm Đăng đúng một lần; đang chờ xác minh độc lập bài công khai.",
+                    "message": "Đã bấm Đăng đúng một lần; tab TikTok đã được đưa về Upload và hệ thống sẽ xác minh bài ở nền.",
                     "clicked_at": clicked_at, "verification_url": verification_url,
-                    "tiktok_video_id": post_match.group(1) if post_match else None}
+                    "tiktok_video_id": post_match.group(1) if post_match else None,
+                    "upload_page_reset": upload_page_reset}
             finally:
                 # The GenLogin browser/profile belongs to the user and stays open.
                 pass

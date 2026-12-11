@@ -10,7 +10,7 @@ if ENV_PATH.exists():
 
 class Settings:
     APP_NAME: str = "YouTube to TikTok 24/7 Monitor & Publisher"
-    APP_VERSION: str = "1.1.5"
+    APP_VERSION: str = "1.1.6"
     ENV: str = os.getenv("ENV", "production")
     DEBUG: bool = os.getenv("DEBUG", "false").lower() == "true"
     
@@ -66,6 +66,8 @@ class Settings:
     TIKTOK_CLIENT_SECRET: str = os.getenv("TIKTOK_CLIENT_SECRET", "")
     TIKTOK_REDIRECT_URI: str = os.getenv("TIKTOK_REDIRECT_URI", "http://localhost:8000/api/tiktok/oauth/callback")
     TIKTOK_POSTING_MODE_DEFAULT: str = os.getenv("TIKTOK_POSTING_MODE_DEFAULT", "draft")
+    TELEGRAM_BOT_TOKEN: str = os.getenv("TELEGRAM_BOT_TOKEN", "")
+    TELEGRAM_CHAT_ID: str = os.getenv("TELEGRAM_CHAT_ID", "")
     
     # Executable paths
     PYTHON_EXE: str = sys.executable
@@ -90,6 +92,10 @@ def load_persisted_settings(db) -> None:
                     settings.MAX_STORAGE_GB = float(item.value)
                 except ValueError:
                     pass
+            elif item.key == "telegram_bot_token" and item.value is not None:
+                settings.TELEGRAM_BOT_TOKEN = item.value.strip()
+            elif item.key == "telegram_chat_id" and item.value is not None:
+                settings.TELEGRAM_CHAT_ID = item.value.strip()
     except Exception:
         pass
 
